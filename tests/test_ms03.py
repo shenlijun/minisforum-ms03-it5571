@@ -4,6 +4,7 @@ from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -172,6 +173,111 @@ esac""")
                               "nvme_smart_health_information_log": {"media_errors": 1}}, 0)
         self.assertEqual(parsed["state"], "warn")
         self.assertNotIn("-s", smart.command(device))
+
+    def link(self, name, target):
+        path = self.fs / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.symlink_to(os.path.relpath(self.fs / target, path.parent))
+
+    def test_nvme_pcie_path(self):
+        base = "devices/pci0000:00/0000:00:1c.4/0000:03:00.0/0000:04:00.0/nvme/nvme2"
+        self.write(base + "/serial", "  TEST-SN-002  ")
+        self.link("class/nvme/nvme2", base)
+        for ns in ("nvme2n1", "nvme2n2"):
+            self.write(base + "/" + ns + "/size", "8")
+            self.link(base + "/" + ns + "/device", base)
+            self.link("block/" + ns, base + "/" + ns)
+        d, = smart.devices(self.fs)
+        self.assertEqual(d["device"], "/dev/nvme2")
+        self.assertEqual(d["pci_bdf"], "0000:04:00.0")
+        self.assertEqual(d["pcie_path"], str(self.fs / base))
+        self.assertEqual(d["serial"], "TEST-SN-002")
+        smart.parse(d, {"serial_number": "secondary"}, 0)
+        self.assertEqual(d["serial"], "TEST-SN-002")
+
+    def test_nvme_subsystem_controller(self):
+        base = "devices/pci0000:00/0000:00:0e.0/pci10000:e0/10000:e1:00.0/nvme/nvme4"
+        target = "devices/virtual/nvme-subsystem/nvme-subsys1"
+        self.write(base + "/serial", "TEST-VMD")
+        self.link(target + "/nvme4", base)
+        self.link("block/nvme1n1/device", target)
+        d, = smart.devices(self.fs)
+        self.assertEqual(d["device"], "/dev/nvme4")
+        self.assertEqual(d["pci_bdf"], "10000:e1:00.0")
+        self.assertEqual(d["serial"], "TEST-VMD")
+
+    def test_sata_controller_and_smart_serial(self):
+        base = "devices/pci0000:00/0000:00:17.0/ata3/host2/target2:0:0/2:0:0:0"
+        self.write(base + "/vendor", "ATA")
+        self.link("block/sda/device", base)
+        d, = smart.devices(self.fs)
+        self.assertEqual(d["pci_bdf"], "0000:00:17.0")
+        self.assertEqual(d["pcie_path"], str(self.fs / base))
+        self.assertIsNone(d["serial"])
+        smart.parse(d, {"serial_number": " SATA-TEST  "}, 0)
+        self.assertEqual(d["serial"], "SATA-TEST")
+        self.assertIn("standby,3", smart.command(d))
+
+    def test_non_pci_and_broken_links(self):
+        self.link("block/sda/device", "devices/gone")
+        self.link("block/sdb/device", "block/sdb/device")
+        self.write("devices/virtual/scsi/0:0:0:0/serial", "SCSI-TEST")
+        self.link("block/sdc/device", "devices/virtual/scsi/0:0:0:0")
+        disks = list(smart.devices(self.fs))
+        self.assertEqual(len(disks), 3)
+        self.assertEqual(disks[2]["serial"], "SCSI-TEST")
+        for d in disks:
+            self.assertIsNone(d["pcie_path"])
+            self.assertIsNone(d["pci_bdf"])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js runs the dashboard check at release time")
+    def test_dashboard(self):
+        html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
+        self.assertIn("#temps{grid-template-columns:repeat(4,minmax(0,1fr))}", html)
+        script = html.split("<script>")[1].split("</script>")[0].rsplit("refresh();", 1)[0]
+        # Run the actual packaged render functions with an in-memory DOM.
+        checks = """
+const assert=require("node:assert/strict");
+class Element {
+  constructor(){this.children=[];this.dataset={}}
+  append(e){this.children.push(e)}
+  replaceChildren(){this.children=[]}
+  get childElementCount(){return this.children.length}
+  querySelectorAll(){return this.children.filter(e=>e.open)}
+}
+const page={};
+const document={createElement:()=>new Element(),
+    getElementById:id=>page[id]??=new Element()};
+const temp=(chip,n,label)=>({kind:'temp',chip,channel:'temp'+n,label,value:51});
+const ec=n=>temp('ms03_it5571',n,'EC '+n);
+const core=(id,n)=>temp('coretemp',n,'Core '+id);
+const acpi=temp('acpitz',1,'temp1'),pkg=temp('coretemp',1,'Package id 0');
+const inputs=[core(12,2),ec(3),core(2,13),pkg,ec(1),temp('xe',1,'GPU'),
+              ec(4),core(0,4),acpi,core(10,3),ec(2),core(1,9)];
+const labels=()=>by('temps').children.map(e=>e.children[0].children[0].textContent);
+sensors(inputs,'temp');
+assert.deepEqual(labels(),['EC 1','EC 2','EC 3','EC 4','temp1','Package id 0',
+                           'Core 0','Core 1','Core 2','Core 10','Core 12','GPU']);
+sensors([ec(4),core(5,2),acpi],'temp');
+assert.equal(by('tempCount').textContent,3);
+assert.equal(labels()[3],'EC 4');
+assert.equal(labels()[4],'temp1');
+assert.equal(labels()[6],'Core 5');
+assert.equal(by('temps').children[5].className,'tile absent');
+const disk={device:'/dev/nvme1',kind:'NVMe',notes:[],metrics:{},serial:'<SN>',
+            pci_bdf:'0000:04:00.0',pcie_path:'/sys/devices/pci0000:00/0000:04:00.0'};
+const render=t=>disks({smart_at:t,disks:[disk]});
+render(1);
+const panel=()=>by('drives').children[0];
+const info=()=>panel().children[1].children[0].children.map(e=>e.children[1].textContent);
+assert.deepEqual(info(),[disk.serial,disk.pci_bdf,disk.pcie_path]);
+panel().open=true;
+disk.serial=disk.pci_bdf=disk.pcie_path=null;
+render(2);
+assert.equal(panel().open,true);
+assert.deepEqual(info(),['—','—','—']);
+"""
+        subprocess.run(["node", "-"], input=script+checks, text=True, check=True, timeout=10)
 
     def test_http(self):
         status = self.fs / "status.json"
