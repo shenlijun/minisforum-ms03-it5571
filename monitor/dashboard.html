@@ -19,6 +19,9 @@ header{padding:23px 0;border-bottom:1px solid var(--line)}h1{font-size:19px;font
 #live:before{content:"";display:inline-block;width:8px;height:8px;background:currentColor;border-radius:50%;margin-right:7px}
 section{margin-top:27px}h2{font-size:17px;font-weight:600}h2 span{margin-left:9px;font:13px ui-monospace,monospace;color:var(--muted)}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:12px;margin-top:12px}
+@media(min-width:791px){#temps{grid-template-columns:repeat(4,minmax(0,1fr))}}
+#temps .empty{grid-column:1/-1}
+.tile.absent{background:transparent;border-style:dashed;color:var(--muted)}
 .tile,.disk{border:1px solid var(--line);border-radius:12px;background:var(--bg2);min-width:0}
 .tile{padding:15px 17px 12px;overflow:hidden}.tile b{font-size:30px;letter-spacing:-1px;font-weight:560}
 .tile svg{height:42px;width:42%;overflow:visible;color:var(--blue)}#temps svg{color:var(--teal)}
@@ -31,6 +34,10 @@ summary::-webkit-details-marker{display:none}summary:after{content:"⌄";color:v
 details[open] summary:after{transform:rotate(180deg)}summary:hover{background:var(--bg3);border-radius:12px}
 .detail{border-top:1px solid var(--line);padding:14px 18px 18px}.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px 20px}
 .cell{min-width:0;overflow-wrap:anywhere}.cell small{display:block;margin-bottom:3px}.cell strong{font-size:15px;font-weight:570}
+.identity{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,2.5fr);gap:12px 20px;padding-bottom:14px;margin-bottom:14px;border-bottom:1px solid var(--line)}
+.identity strong{font:14px/1.5 ui-monospace,Consolas,monospace;user-select:all}
+@media(max-width:950px){.identity{grid-template-columns:repeat(2,minmax(0,1fr))}.identity .cell:last-child{grid-column:1/-1}}
+@media(max-width:500px){.identity{grid-template-columns:minmax(0,1fr)}}
 .ok{color:var(--ok)}.idle,.unknown{color:var(--muted)}.detail p{margin:0 0 11px;overflow-wrap:anywhere}
 footer{margin-top:28px;border-top:1px solid var(--line);padding-top:17px}
 @media(max-width:790px){main{padding:0 16px 25px}.disk summary{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 1fr 14px;gap:10px}
@@ -76,17 +83,41 @@ function trend(parent,history){
   line.setAttribute('d',d);line.setAttribute('stroke','currentColor');line.setAttribute('fill','none');line.setAttribute('stroke-width','2');
   svg.append(line);parent.append(svg);
 }
+function temperatureSlots(nodes){
+  if(!nodes.length)return [];
+  const rest=nodes.slice();
+  function take(chip,channel,label,match){
+    const i=rest.findIndex(s=>s.chip===chip&&match(s));
+    if(i<0)return {chip,channel,label,absent:true,value:null};
+    return rest.splice(i,1)[0];
+  }
+  const slots=['0x09','0x04','0x05','0x06'].map((reg,i)=>{
+    const channel='temp'+(i+1);
+    return take('ms03_it5571',channel,'EC '+reg,s=>s.channel===channel);
+  });
+  slots.push(take('acpitz','temp1','temp1',s=>s.channel==='temp1'));
+  slots.push(take('coretemp','','Package id 0',s=>/^Package\s+id\s+0$/i.test(s.label)));
+  // Physical core IDs can have gaps and need not match hwmon channel numbers.
+  function coreId(s){
+    const match=s.chip==='coretemp'&&/^Core\s+(\d+)$/i.exec(s.label);
+    return match?Number(match[1]):Number.MAX_SAFE_INTEGER;
+  }
+  rest.sort((a,b)=>coreId(a)-coreId(b)||a.chip.localeCompare(b.chip)||
+            a.channel.localeCompare(b.channel,'en',{numeric:true}));
+  return slots.concat(rest);
+}
 function sensors(data,kind){
   const fan=kind==='fan',nodes=data.filter(s=>s.kind===kind),box=by(kind+'s');
   by(kind+'Count').textContent=nodes.length;box.replaceChildren();
   if(!nodes.length)add(box,'p','empty',fan?'未发现风扇转速通道，请检查 hwmon 驱动。':'没有可读取的温度传感器。');
-  for(const s of nodes){
-    const card=add(box,'div','tile'),head=add(card,'div','row');
-    add(head,'div','label',s.label);add(head,'small','',s.channel);
+  for(const s of fan?nodes:temperatureSlots(nodes)){
+    const card=add(box,'div',s.absent?'tile absent':'tile'),head=add(card,'div','row');
+    add(head,'div','label',s.label);
+    if(s.channel&&s.channel!==s.label)add(head,'small','',s.channel);
     add(card,'small','',s.chip);
     const row=add(card,'div','row'),num=add(row,'div');
-    add(num,'b',s.value==null?'warn':'',number(s.value));
-    add(num,'span','unit',s.value==null?'读取失败':fan?'RPM':'°C');trend(row,s.trend||[]);
+    add(num,'b',s.value==null&&!s.absent?'warn':'',number(s.value));
+    add(num,'span','unit',s.absent?'未检测到':s.value==null?'读取失败':fan?'RPM':'°C');trend(row,s.trend||[]);
   }
 }
 const states={ok:'正常',warn:'注意',crit:'故障',idle:'休眠',unknown:'未知',error:'读取失败'};
@@ -108,6 +139,10 @@ function disks(data){
     cell(top,'温度',number(d.temp,' °C'));cell(top,'容量',d.capacity==null?'—':d.capacity>=1e12?number(+(d.capacity/1e12).toFixed(2),' TB'):number(+(d.capacity/1e9).toFixed(1),' GB'));
     cell(top,'通电时间',number(d.hours,' h'));
     const detail=add(panel,'div','detail');if(d.notes.length)add(detail,'p',d.state==='crit'?'crit':'warn',d.notes.join(' · '));
+    const identity=add(detail,'div','identity');
+    cell(identity,'序列号',d.serial||'—');
+    cell(identity,d.kind==='NVMe'?'总线地址 (BDF)':'控制器总线地址 (BDF)',d.pci_bdf||'—');
+    cell(identity,'PCIe 路径 (sysfs)',d.pcie_path||'—');
     const m=add(detail,'div','metrics');
     for(const [key,v] of Object.entries(d.metrics)){const spec=fields[key];if(spec)cell(m,spec[0],number(v,spec[1]))}
     if(!m.childElementCount)add(detail,'small','','未取得详细属性。');
