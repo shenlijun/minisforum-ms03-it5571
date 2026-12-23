@@ -41,11 +41,14 @@ fi
 
 if [ -d /run/systemd/system ]; then
     if [ "$ready" = yes ]; then
-        # The old MS-03 DKMS package did not unload its read-only module.
-        if [ -e /sys/module/minisforum_it5571/parameters/ms03_ec_temps ]; then
-            modprobe -r minisforum_it5571 ||
-                echo "Old MS-03 module is busy. Reboot before using the new driver." >&2
-        fi
+        # Retry if the previous prerm could not unload its driver. Test
+        # for the legacy parameter by existence only; never sample the EC.
+        for old in minisforum_it5571 ms03_it5571; do
+            if [ -e "/sys/module/$old/parameters/ms03_ec_temps" ]; then
+                modprobe -r "$old" ||
+                    echo "$old is busy. Reboot to activate the fan-only driver." >&2
+            fi
+        done
         if ! modprobe -b "$module"; then
             echo "$name: module not loaded. Check Secure Boot, occupied ports and journalctl -k." >&2
         fi
