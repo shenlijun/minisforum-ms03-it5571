@@ -22,7 +22,7 @@ cat /sys/class/dmi/id/{sys_vendor,product_name,board_name}
 在下载目录执行。校验文件用于核对完整性，安装只需要一个 DEB。APT 需要能访问已配置的软件源以补齐系统依赖。
 
 ```bash
-deb=minisforum-ms03-it5571_0.1.0-1_amd64.deb
+deb=minisforum-ms03-it5571_0.1.0-2_amd64.deb
 sha256sum -c "$deb.sha256" &&
 apt update &&
 apt install "./$deb"
@@ -52,7 +52,7 @@ journalctl -u minisforum-monitor.service -b -n 15 --no-pager
 
 默认 `LAN_IP=auto`，优先选择最低 metric 默认路由上的唯一私有 IPv4。多网卡无法自动选择时，在 `/etc/default/minisforum-monitor` 设置 `LAN_IP=192.168.68.20`（替换成本机管理地址），然后执行 `systemctl restart minisforum-monitor.service`。不会回退到监听所有网卡。
 
-网页和 `GET /api/status` 提供只读数据。HTTP 无密码、无 TLS，仅绑定一个 RFC 1918 地址，允许私网和本机回环来源。请用防火墙限制到可信管理网段，避免公网转发。Web 进程使用动态用户，无设备访问权限。独立采集服务在本地读取硬件，快照仅保存在 /run。
+网页和 `GET /api/status` 提供只读数据，**可访问面板的客户端也能读取完整硬盘序列号和 PCIe 路径**。HTTP 无密码、无 TLS，仅绑定一个 RFC 1918 地址，允许私网和本机回环来源。请用防火墙限制到可信管理网段，避免公网转发。Web 进程使用动态用户，无设备访问权限。独立采集服务在本地读取硬件，快照仅保存在 /run。
 
 | 监测内容 | 读取方式 |
 | --- | --- |
@@ -60,6 +60,22 @@ journalctl -u minisforum-monitor.service -b -n 15 --no-pager
 | 温度 | Linux ACPI EC 读取 0x09、0x04、0x05、0x06。主 EC 端口由 ACPI 管理。另显示可用的 coretemp 等温度。 |
 | 变化趋势 | 每 5 秒采样，保留最近 120 个点。重启采集服务后重新积累。 |
 | 硬盘健康 | 约每 5 分钟读取直连 ATA、NVMe、SCSI 设备的 SMART 信息。展示温度、通电时间、寿命和错误计数，不发起自检。 |
+
+### 温度卡片顺序
+
+桌面端每行四列。第一行依次显示 EC 0x09、0x04、0x05、0x06，对应 `ms03_it5571` 的 temp1 至 temp4。第二行先显示 `acpitz` 的 temp1 和 `coretemp` 的 Package id 0，随后按 Core 标签中的数字升序排列，其他传感器放在最后。窄屏按相同顺序换行。固定位置缺少通道时显示“未检测到”，已存在的通道无法读取时显示“读取失败”。
+
+### 硬盘标识与 PCIe 位置
+
+点击硬盘可展开详情。每个控制器只采集一次 NVMe SMART，多命名空间共用同一组数据。
+
+| 详情 | API 字段 | 数据来源 |
+| --- | --- | --- |
+| 序列号 | `serial` | 优先读取 sysfs 的 serial 属性，缺失时使用同一轮 smartctl 返回的 serial_number。不会为查序列号额外唤醒休眠盘。 |
+| 总线地址 | `pci_bdf` | 从解析后的路径中选取最靠近设备的 PCI 地址，例如 `0000:04:00.0`。NVMe 显示端点地址，SATA、SAS 等显示上游控制器地址，因此多块盘可能共用一个地址。 |
+| PCIe 路径 | `pcie_path` | 解析 `/sys/class/nvme/<控制器>`、`/sys/block/<设备>/device` 等软链接后得到的完整设备路径，保留途经的 PCI 桥。 |
+
+缺失字段在网页中显示为“—”，在 API 中为 `null`。可用 `readlink -f /sys/class/nvme/nvme0` 或 `readlink -f /sys/block/sda/device` 核对路径，设备名按实际情况替换。
 
 ## 传感器检测与排错
 
@@ -85,7 +101,7 @@ python3 -B -m unittest discover -s tests -v
 (cd dist && sha256sum -c *.sha256)
 ```
 
-构建需要 Bash、GNU coreutils 和 Debian 的 dpkg 工具，无需 root。测试在临时目录模拟 DMI、hwmon、网络和维护脚本，不访问真实 EC。GitHub Actions 另用实际内核头文件验证 DKMS。移除时执行 `apt remove minisforum-ms03-it5571`，如需同时清除包管理的配置，使用 `apt purge minisforum-ms03-it5571`。
+构建需要 Bash、GNU coreutils 和 Debian 的 dpkg 工具，无需 root。测试在临时目录模拟 DMI、hwmon、网络和维护脚本，不访问真实 EC。安装 Node.js 后还会测试面板渲染和核心排序。GitHub Actions 另用实际内核头文件验证 DKMS。移除时执行 `apt remove minisforum-ms03-it5571`，如需同时清除包管理的配置，使用 `apt purge minisforum-ms03-it5571`。
 
 ## 来源与许可
 
