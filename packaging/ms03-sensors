@@ -1,0 +1,50 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Inventory registered chips via libsensors, then verify actual hwmon reads.
+set -eu
+chip=ms03_it5571
+if readings=$(LC_ALL=C sensors -u); then
+    printf '%s\n' "$readings"
+else
+    echo "lm-sensors: unable to list registered sensors." >&2
+    readings=
+fi
+
+listed=no
+if printf '%s\n' "$readings" | grep -Eq '^ms03_it5571(-|$)'; then
+    listed=yes
+else
+    echo "lm-sensors did not list ms03_it5571. Check sensors -c /dev/null -u." >&2
+fi
+
+for dir in /sys/class/hwmon/hwmon*; do
+    [ -r "$dir/name" ] || continue
+    [ "$(cat "$dir/name")" = "$chip" ] || continue
+    echo "IT5571 ($dir)"
+    fans=0 temps=0
+    for input in "$dir"/fan*_input "$dir"/temp*_input; do
+        [ -e "$input" ] || continue
+        channel=${input%_input}
+        label=$(cat "${channel}_label" 2>/dev/null || basename "$channel")
+        if ! value=$(cat "$input" 2>/dev/null); then
+            echo "  $label: unavailable"
+            continue
+        fi
+        case ${channel##*/} in
+            fan*) echo "  $label: $value RPM"; fans=$((fans + 1)) ;;
+            temp*) echo "  $label: $value m°C"; temps=$((temps + 1)) ;;
+        esac
+    done
+    echo "MS-03: readable fan inputs $fans/3, EC temperatures $temps/4, lm-sensors listed: $listed"
+    if [ "$temps" -eq 0 ]; then
+        echo "No EC temperature readings. Check ACPI and ms03_ec_temps." >&2
+    fi
+    if [ "$fans" -eq 0 ]; then
+        echo "No tachometer readings. Check the kernel log for PMC2 errors." >&2
+        exit 2
+    fi
+    [ "$listed" = yes ] || exit 3
+    exit 0
+done
+echo "No MS-03 hwmon device. Check dkms status, modinfo ms03_it5571 and journalctl -k." >&2
+exit 1
