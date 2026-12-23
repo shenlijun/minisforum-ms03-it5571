@@ -61,23 +61,115 @@ def samples(root=SYS):
     return rows
 
 
+def cpu_sample(proc):
+    """Return aggregate counters and the IDs of currently online CPUs."""
+    lines = smart.read(proc / "stat").splitlines()
+    ids = [int(m[1]) for line in lines if (m := re.match(r"cpu(\d+)\s", line))]
+    fields = lines[0].split() if lines else []
+    # guest and guest_nice are already counted in user and nice.
+    if len(fields) < 9 or fields[0] != "cpu":
+        return None, ids
+    try:
+        ticks = tuple(map(int, fields[1:9]))
+    except ValueError:
+        return None, ids
+    return (ticks if min(ticks) >= 0 else None), ids
+
+
+def cpu_percent(previous, current):
+    if previous is None or current is None:
+        return None
+    delta = [b - a for a, b in zip(previous, current)]
+    # iowait can decrease on Linux. Rebase on other counter resets.
+    delta[4] = max(0, delta[4])
+    total = sum(delta)
+    if min(delta) < 0 or not total:
+        return None
+    return round(100 * (total - delta[3] - delta[4]) / total, 1)
+
+
+def frequencies(root, proc, ids):
+    """Sample each logical CPU once, filling gaps by processor ID."""
+    values = {}
+    for i in ids:
+        base = root / "devices/system/cpu" / f"cpu{i}" / "cpufreq"
+        for name in ("cpuinfo_cur_freq", "scaling_cur_freq"):
+            try:
+                mhz = float(smart.read(base / name)) / 1000
+            except ValueError:
+                continue
+            if 0 < mhz < float("inf"):
+                values[i] = mhz
+                break
+    if not ids or len(values) < len(ids):
+        cpu = None
+        for line in smart.read(proc / "cpuinfo").splitlines():
+            key, _, value = line.partition(":")
+            if key.strip() == "processor":
+                cpu = int(value) if value.strip().isdecimal() else None
+            elif key.strip() == "cpu MHz" and cpu is not None and cpu not in values:
+                try:
+                    mhz = float(value)
+                except ValueError:
+                    continue
+                if (not ids or cpu in ids) and 0 < mhz < float("inf"):
+                    values[cpu] = mhz
+    if not values:
+        return dict(avg_mhz=None, min_mhz=None, max_mhz=None, count=0)
+    speeds = values.values()
+    return dict(avg_mhz=round(sum(speeds) / len(speeds), 1),
+                min_mhz=round(min(speeds), 1), max_mhz=round(max(speeds), 1),
+                count=len(speeds))
+
+
+def memory_usage(proc):
+    fields = dict(re.findall(r"^(MemTotal|MemAvailable):\s+(\d+)\s+kB$",
+                             smart.read(proc / "meminfo"), re.M))
+    total = int(fields.get("MemTotal", 0)) * 1024
+    available = int(fields.get("MemAvailable", -1)) * 1024
+    if not total or not 0 <= available <= total:
+        return dict(total_bytes=None, used_bytes=None, available_bytes=None, percent=None)
+    used = total - available
+    return dict(total_bytes=total, used_bytes=used, available_bytes=available,
+                percent=round(100 * used / total, 1))
+
+
 class Monitor:
     def __init__(self, root=SYS):
         self.root = root
+        self.proc = root.parent / "proc"
+        self.previous_cpu = None
+        self.previous_ids = []
         self.history = {}
         self.smart = dict(smart_at=0, disks=[], smart_error="")
         self.identity = dict(host=socket.gethostname(),
                              product=smart.read(root / "class/dmi/id/product_name"),
                              board=smart.read(root / "class/dmi/id/board_name"))
 
+    def resources(self):
+        ticks, ids = cpu_sample(self.proc)
+        previous = self.previous_cpu if self.previous_ids == ids else None
+        cpu = dict(percent=cpu_percent(previous, ticks), logical_cpus=len(ids),
+                   warming_up=ticks is not None and previous is None)
+        self.previous_cpu, self.previous_ids = ticks, ids
+        return dict(cpu=cpu, frequency=frequencies(self.root, self.proc, ids),
+                    memory=memory_usage(self.proc))
+
     def snapshot(self):
+        resources = self.resources()
         sensors = samples(self.root)
         cache = {}
+
+        def record(key, value):
+            points = self.history.get(key, collections.deque(maxlen=600 // INTERVAL))
+            points.append(value)
+            cache[key] = points
+            return list(points)
+
+        for key, item in resources.items():
+            item["trend"] = record(key, item["avg_mhz" if key == "frequency" else "percent"])
         for s in sensors:
-            points = self.history.get(s["id"], collections.deque(maxlen=600 // INTERVAL))
-            points.append(s["value"])
-            cache[s["id"]] = points
-            s["trend"] = list(points)
+            s["trend"] = record(s["id"], s["value"])
         self.history = cache
         warning = ""
         if not any(s["chip"] == FAN_CHIP for s in sensors):
@@ -85,7 +177,7 @@ class Monitor:
         if any(s["value"] is None for s in sensors):
             warning += " 部分通道暂时不可读。"
         return dict(**self.identity, **self.smart, time=int(time.time()),
-                    sensors=sensors, warning=warning.strip())
+                    resources=resources, sensors=sensors, warning=warning.strip())
 
 
 def serialize(data):
@@ -258,7 +350,11 @@ def main():
             cli.exit(1, "No snapshot. Check minisforum-monitor-collector.service.\n")
     else:
         app = Monitor()
+        app.previous_cpu, app.previous_ids = cpu_sample(app.proc)
+        start = time.monotonic()
         app.smart = smart.collect()
+        # A single invocation also needs two samples to measure CPU use.
+        time.sleep(max(0, 0.25 - (time.monotonic() - start)))
         print(serialize(app.snapshot()).decode())
 
 
