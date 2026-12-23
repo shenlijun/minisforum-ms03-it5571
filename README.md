@@ -24,7 +24,7 @@ cat /sys/class/dmi/id/{sys_vendor,product_name,board_name}
 在下载目录执行。校验文件用于核对完整性，安装只需要一个 DEB。APT 需要能访问已配置的软件源以补齐系统依赖。
 
 ```bash
-deb=minisforum-ms03-it5571_0.1.1-5_amd64.deb
+deb=minisforum-ms03-it5571_0.1.1-6_amd64.deb
 sha256sum -c "$deb.sha256" &&
 apt update &&
 apt install "./$deb"
@@ -45,6 +45,8 @@ APT 安装 DKMS、编译工具、默认内核头文件、lm-sensors、smartmonto
 **从 0.1.0 系列升级**　直接安装新版 DEB 即可。DKMS 驱动升级到 `0.1.1`，不再注册或采集四路 IT5571 EC 温度。若旧模块正忙而无法卸载，检测工具会跳过旧模块的温度读取并提示重启。请在维护窗口重启宿主机以启用新模块。曾手动配置的 `ms03_ec_temps` 选项已失效，可从自定义 modprobe 配置中移除。
 
 ## 查看监控
+
+浏览器标签页和面板左上角使用湖蓝色镂空芯片图标。标签页标题显示为 `主机名 · 硬件监控`，例如 `pve01 · 硬件监控`。主机名取自宿主机系统，用 IP 地址或域名访问时显示相同。修改主机名后，已打开的页面会在收到新采样时更新标题。
 
 在可信管理网络中访问 **`http://宿主机内网IPv4:9571/`**。以下命令可查看实际监听地址和后台状态。
 
