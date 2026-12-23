@@ -1,0 +1,132 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-2.0-only
+     Adapted from SirRenix/n5-fangov 0.7.0, internal/web/static (palette and fan mark). -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Minisforum MS-03 · 硬件监控</title>
+<style>
+:root{--bg:#0f1115;--bg2:#161a21;--bg3:#1d222b;--line:#262c37;--fg:#e6e9ef;--muted:#a3abb8;
+--ok:#3ddc84;--warn:#efb648;--crit:#f87171;--blue:#5aa9ff;--teal:#55d6cb;
+font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif;color:var(--fg);background:var(--bg);font-variant-numeric:tabular-nums}
+*{box-sizing:border-box}body,h1,h2,p{margin:0}main{max-width:1250px;margin:auto;padding:0 30px 36px}
+header,.row,footer{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header{padding:23px 0;border-bottom:1px solid var(--line)}h1{font-size:19px;font-weight:620;letter-spacing:.2px}
+.brand{display:flex;gap:13px;align-items:center}.logo{width:39px;height:39px;color:var(--blue)}
+.sub,small,footer{font-size:13px;color:var(--muted)}#live{color:var(--ok)}#live.bad,.crit{color:var(--crit)}
+#live:before{content:"";display:inline-block;width:8px;height:8px;background:currentColor;border-radius:50%;margin-right:7px}
+section{margin-top:27px}h2{font-size:17px;font-weight:600}h2 span{margin-left:9px;font:13px ui-monospace,monospace;color:var(--muted)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:12px;margin-top:12px}
+.tile,.disk{border:1px solid var(--line);border-radius:12px;background:var(--bg2);min-width:0}
+.tile{padding:15px 17px 12px;overflow:hidden}.tile b{font-size:30px;letter-spacing:-1px;font-weight:560}
+.tile svg{height:42px;width:42%;overflow:visible;color:var(--blue)}#temps svg{color:var(--teal)}
+.tile .row:last-of-type{margin-top:10px}.label{overflow-wrap:anywhere;font-weight:530}
+.tile small{font:12px ui-monospace,monospace}.unit{color:var(--muted);font-size:13px;margin-left:6px}
+.empty,#diskNote,#warning{padding:13px 0;color:var(--muted);font-size:14px}
+#warning,#diskNote,.warn{color:var(--warn)}#warning:empty,#diskNote:empty{display:none}
+#drives{margin-top:12px;display:grid;gap:10px}.disk summary{display:grid;grid-template-columns:minmax(0,2fr) 1fr .8fr 1fr 1fr 20px;gap:14px;align-items:center;cursor:pointer;padding:16px 18px;list-style:none}
+summary::-webkit-details-marker{display:none}summary:after{content:"⌄";color:var(--muted);font-size:20px;justify-self:end}
+details[open] summary:after{transform:rotate(180deg)}summary:hover{background:var(--bg3);border-radius:12px}
+.detail{border-top:1px solid var(--line);padding:14px 18px 18px}.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px 20px}
+.cell{min-width:0;overflow-wrap:anywhere}.cell small{display:block;margin-bottom:3px}.cell strong{font-size:15px;font-weight:570}
+.ok{color:var(--ok)}.idle,.unknown{color:var(--muted)}.detail p{margin:0 0 11px;overflow-wrap:anywhere}
+footer{margin-top:28px;border-top:1px solid var(--line);padding-top:17px}
+@media(max-width:790px){main{padding:0 16px 25px}.disk summary{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 1fr 14px;gap:10px}
+.disk summary .cell:first-child{grid-column:1/3}.disk summary .cell:nth-child(2){grid-column:3/4}
+summary:after{grid-row:1;grid-column:4}.row.sub{width:100%}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.tile{padding:12px}.tile b{font-size:24px}.tile svg{width:100%;height:28px}.tile .row{gap:5px}}
+@media(max-width:355px){.grid{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div class="brand">
+<svg class="logo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true">
+<circle cx="12" cy="12" r="2"/><path d="M12 10c0-4 2-7 5-7 1 3-1 6-5 7zM14 12c4 0 7 2 7 5-3 1-6-1-7-5zM12 14c0 4-2 7-5 7-1-3 1-6 5-7zM10 12c-4 0-7-2-7-5 3-1 6 1 7 5z"/>
+</svg>
+<div><h1>Minisforum MS-03 <span class="sub"> / </span> 硬件监控</h1><p class="sub" id="host">连接主机…</p></div>
+</div>
+<div class="row sub"><span id="live" role="status">正在连接</span><span id="stamp"></span>　只读监视</div>
+</header>
+<p id="warning" role="alert"></p>
+<section><div class="row"><h2>风扇转速<span id="fanCount"></span></h2><small>BIOS 自动调速 · 近 10 分钟</small></div><div class="grid" id="fans"></div></section>
+<section><div class="row"><h2>温度传感器<span id="tempCount"></span></h2><small>EC 编号对应寄存器，部件位置待核实</small></div><div class="grid" id="temps"></div></section>
+<section><div class="row"><h2>硬盘健康<span id="diskCount"></span></h2><small id="smartTime">SMART · 等待采集</small></div>
+<p id="diskNote"></p><div id="drives"></div></section>
+<footer><span>MS-03 / PTWSA · IT5571 只读采集</span><span>风扇与温度每 5 秒更新 · SMART 每 5 分钟更新</span></footer>
+</main>
+<script>
+"use strict";
+const by=id=>document.getElementById(id);
+const add=(p,tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;p.append(e);return e};
+const number=(v,suffix='')=>v==null?'—':v.toLocaleString('zh-CN')+suffix;
+const clock=t=>t?new Date(t*1000).toLocaleTimeString('zh-CN',{hour12:false}):'—';
+function trend(parent,history){
+  const ns='http://www.w3.org/2000/svg', vals=history.filter(Number.isFinite);
+  if(vals.length<2)return;
+  const svg=document.createElementNS(ns,'svg'),line=document.createElementNS(ns,'path');
+  svg.setAttribute('viewBox','0 0 140 42');svg.setAttribute('preserveAspectRatio','none');
+  const lo=Math.min(...vals),hi=Math.max(...vals),spread=hi-lo;
+  svg.setAttribute('aria-label','最低 '+lo+'，最高 '+hi);
+  let d='',move=true;
+  history.forEach((v,i)=>{if(!Number.isFinite(v)){move=true;return}
+    d+=(move?'M':'L')+(i*140/(history.length-1)).toFixed(2)+' '+(spread?37-32*(v-lo)/spread:21).toFixed(2)+' ';move=false});
+  line.setAttribute('d',d);line.setAttribute('stroke','currentColor');line.setAttribute('fill','none');line.setAttribute('stroke-width','2');
+  svg.append(line);parent.append(svg);
+}
+function sensors(data,kind){
+  const fan=kind==='fan',nodes=data.filter(s=>s.kind===kind),box=by(kind+'s');
+  by(kind+'Count').textContent=nodes.length;box.replaceChildren();
+  if(!nodes.length)add(box,'p','empty',fan?'未发现风扇转速通道，请检查 hwmon 驱动。':'没有可读取的温度传感器。');
+  for(const s of nodes){
+    const card=add(box,'div','tile'),head=add(card,'div','row');
+    add(head,'div','label',s.label);add(head,'small','',s.channel);
+    add(card,'small','',s.chip);
+    const row=add(card,'div','row'),num=add(row,'div');
+    add(num,'b',s.value==null?'warn':'',number(s.value));
+    add(num,'span','unit',s.value==null?'读取失败':fan?'RPM':'°C');trend(row,s.trend||[]);
+  }
+}
+const states={ok:'正常',warn:'注意',crit:'故障',idle:'休眠',unknown:'未知',error:'读取失败'};
+const fields={cycles:['通电次数',' 次'],reallocated:['重映射扇区 · 05',''],pending:['待处理扇区 · C5',''],uncorrectable:['离线不可校正 · C6',''],crc:['接口 CRC 错误 · C7',''],reported:['已报告不可校正 · BB',''],critical_warning:['严重警告位',''],spare:['可用备用空间','%'],spare_threshold:['备用空间阈值','%'],used:['已用寿命','%'],media_errors:['介质错误',''],error_entries:['错误日志条目',''],unsafe:['异常断电',' 次'],read_tb:['累计读取',' TB'],written_tb:['累计写入',' TB'],grown:['新增缺陷块',''],read_errors:['不可校正读取错误',''],write_errors:['不可校正写入错误',''],wear:['已用寿命','%']};
+function cell(p,label,v,cls=''){const c=add(p,'div','cell');add(c,'small','',label);add(c,'strong',cls,v)}
+let lastSmart=-1;
+function disks(data){
+  const stale=data.smart_at&&Date.now()/1000-data.smart_at>660;
+  by('smartTime').textContent=data.smart_at?'SMART · '+clock(data.smart_at)+' · 点击查看详情':'SMART · 等待首次采集';
+  by('diskNote').textContent=[data.smart_error,stale?'硬盘采集已超时，显示上次结果。':''].filter(Boolean).join(' ');
+  if(lastSmart===data.smart_at)return;lastSmart=data.smart_at;
+  const container=by('drives'),opened=new Set([...container.querySelectorAll('details[open]')].map(e=>e.dataset.device));
+  container.replaceChildren();by('diskCount').textContent=data.disks.length;
+  if(!data.disks.length&&data.smart_at)add(container,'p','empty','未发现本机直连的物理磁盘。');
+  for(const d of data.disks){
+    const panel=add(container,'details','disk');panel.dataset.device=d.device;panel.open=opened.has(d.device);
+    const top=add(panel,'summary');cell(top,d.device+' · '+d.kind,d.model||'未知型号');
+    cell(top,'SMART',states[d.state]||'未知',d.state==='error'?'crit':d.state);
+    cell(top,'温度',number(d.temp,' °C'));cell(top,'容量',d.capacity==null?'—':d.capacity>=1e12?number(+(d.capacity/1e12).toFixed(2),' TB'):number(+(d.capacity/1e9).toFixed(1),' GB'));
+    cell(top,'通电时间',number(d.hours,' h'));
+    const detail=add(panel,'div','detail');if(d.notes.length)add(detail,'p',d.state==='crit'?'crit':'warn',d.notes.join(' · '));
+    const m=add(detail,'div','metrics');
+    for(const [key,v] of Object.entries(d.metrics)){const spec=fields[key];if(spec)cell(m,spec[0],number(v,spec[1]))}
+    if(!m.childElementCount)add(detail,'small','','未取得详细属性。');
+  }
+}
+async function refresh(){
+  try{
+    const r=await fetch('/api/status',{cache:'no-store',signal:AbortSignal.timeout(4500)});
+    if(!r.ok)throw Error();
+    const d=await r.json();const stale=Date.now()/1000-d.time>20;
+    by('host').textContent=[d.host,d.product,d.board].filter(Boolean).join('  /  ');
+    by('live').textContent=stale?'数据已过期':'监视中';by('live').className=stale?'bad':'';
+    by('stamp').textContent=clock(d.time);
+    by('warning').textContent=stale?'采集服务未及时更新，以下是上次数据。':d.warning;
+    sensors(d.sensors,'fan');sensors(d.sensors,'temp');disks(d);
+  }catch{by('live').textContent='连接中断';by('live').className='bad';by('warning').textContent='当前无法读取采集结果，已显示的数值可能已过期。'}
+  finally{setTimeout(refresh,5000)}
+}
+refresh();
+</script>
+</body>
+</html>
