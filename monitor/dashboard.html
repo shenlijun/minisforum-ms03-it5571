@@ -92,15 +92,18 @@ const number=(v,suffix='')=>v==null?'—':v.toLocaleString('zh-CN')+suffix;
 const clock=t=>t?new Date(t*1000).toLocaleTimeString('zh-CN',{hour12:false}):'—';
 // Series colors identify metrics. Status and warning colors stay independent.
 const ink={blue:'#60b4ff',gold:'#ffcf70',violet:'#be9aff',mint:'#4edbb6',
-           pink:'#f69fcd',lime:'#b7df73',cyan:'#65dafa',peach:'#ffa16d'};
+           pink:'#f69fcd',lime:'#b7df73',peach:'#ffa16d'};
 const resourceColors={cpu:ink.blue,frequency:ink.gold,memory:ink.violet};
-const fanColors={fan1:ink.mint,fan2:ink.pink,fan3:ink.lime};
-// Six colors keep adjacent rows distinct in both the four- and two-column grids.
-const coreColors=[ink.pink,ink.lime,ink.violet,ink.mint,ink.gold,ink.blue];
-function temperatureColor(slot){
-  if(slot===0)return ink.cyan;
-  if(slot===1)return ink.peach;
-  return coreColors[(slot-2)%coreColors.length];
+// Use the same physical core labels for sorting and coloring.
+function coreId(s){
+  const match=s.chip==='coretemp'&&/^Core\s+(\d+)$/i.exec(s.label);
+  return match?Number(match[1]):Number.MAX_SAFE_INTEGER;
+}
+const otherTemperatureColors=[ink.pink,ink.lime,ink.violet,ink.mint,ink.gold,ink.blue];
+function temperatureColor(s,slot){
+  if(slot<2)return ink.peach; // ACPI and Package id 0 have reserved slots.
+  if(coreId(s)!==Number.MAX_SAFE_INTEGER)return ink.pink;
+  return otherTemperatureColors[(slot-2)%otherTemperatureColors.length];
 }
 function trend(parent,history,color){
   const ns='http://www.w3.org/2000/svg', vals=history.filter(Number.isFinite);
@@ -155,10 +158,6 @@ function temperatureSlots(nodes){
   slots.push(take('acpitz','temp1','temp1',s=>s.channel==='temp1'));
   slots.push(take('coretemp','','Package id 0',s=>/^Package\s+id\s+0$/i.test(s.label)));
   // Physical core IDs can have gaps and need not match hwmon channel numbers.
-  function coreId(s){
-    const match=s.chip==='coretemp'&&/^Core\s+(\d+)$/i.exec(s.label);
-    return match?Number(match[1]):Number.MAX_SAFE_INTEGER;
-  }
   rest.sort((a,b)=>coreId(a)-coreId(b)||a.chip.localeCompare(b.chip)||
             a.channel.localeCompare(b.channel,'en',{numeric:true}));
   return slots.concat(rest);
@@ -178,7 +177,7 @@ function sensors(data,kind){
     const row=add(card,'div','row'),num=add(row,'div');
     add(num,'b',s.value==null&&!s.absent?'warn':'',number(s.value));
     add(num,'span','unit',s.absent?'未检测到':s.value==null?'读取失败':fan?'RPM':'°C');
-    trend(row,s.trend||[],fan?(fanColors[s.channel]||ink.blue):temperatureColor(index));
+    trend(row,s.trend||[],fan?ink.mint:temperatureColor(s,index));
   }
 }
 const states={ok:'正常',warn:'注意',crit:'故障',idle:'休眠',unknown:'未知',error:'读取失败'};
