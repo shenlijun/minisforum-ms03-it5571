@@ -4,7 +4,7 @@
 
 一个 amd64 DEB 安装 MS-03 专用 DKMS 驱动、lm-sensors 检测工具、采集服务和中文 Web 面板。支持 Proxmox VE 和 Debian 宿主机。风扇由 BIOS 调速，驱动没有 PWM、强制匹配或调试寄存器接口。
 
-> **硬件验证状态**　IT5571 的读数及通道位置仍需在实机上核对。TACH1–3 是候选转速通道，EC 温度按地址标记。请勿据此推断某个风扇或温度一定属于 CPU、内存或硬盘。
+> **硬件验证状态**　IT5571 的读数及通道位置仍需在实机上核对。驱动只读取 TACH1–3 三路候选风扇转速，风扇与物理部件的对应关系尚未核实。
 
 ## 安装
 
@@ -22,7 +22,7 @@ cat /sys/class/dmi/id/{sys_vendor,product_name,board_name}
 在下载目录执行。校验文件用于核对完整性，安装只需要一个 DEB。APT 需要能访问已配置的软件源以补齐系统依赖。
 
 ```bash
-deb=minisforum-ms03-it5571_0.1.0-2_amd64.deb
+deb=minisforum-ms03-it5571_0.1.1-1_amd64.deb
 sha256sum -c "$deb.sha256" &&
 apt update &&
 apt install "./$deb"
@@ -39,6 +39,8 @@ apt install "linux-headers-$(uname -r)" "./$deb"
 ```
 
 APT 安装 DKMS、编译工具、默认内核头文件、lm-sensors、smartmontools、Python 3 和 iproute2 等依赖。安装程序为具备头文件的内核编译驱动，尝试加载当前内核模块和 coretemp，执行传感器检测，然后在首次安装时启用并启动监控。后续内核安装由 DKMS 自动重建，启动时按 DMI 别名加载。升级时尊重已停止的 Web 服务。
+
+**从 0.1.0 系列升级**　直接安装新版 DEB 即可。DKMS 驱动升级到 `0.1.1`，不再注册或采集四路 IT5571 EC 温度。若旧模块正忙而无法卸载，检测工具会跳过旧模块的温度读取并提示重启。请在维护窗口重启宿主机以启用新模块。曾手动配置的 `ms03_ec_temps` 选项已失效，可从自定义 modprobe 配置中移除。
 
 ## 查看监控
 
@@ -57,13 +59,13 @@ journalctl -u minisforum-monitor.service -b -n 15 --no-pager
 | 监测内容 | 读取方式 |
 | --- | --- |
 | 风扇转速 | PMC2 端口 0x68 和 0x6c，仅发送读转速命令。高低字节交叉校验，0 RPM 与读取失败分开显示。 |
-| 温度 | Linux ACPI EC 读取 0x09、0x04、0x05、0x06。主 EC 端口由 ACPI 管理。另显示可用的 coretemp 等温度。 |
+| 温度 | 从 acpitz、coretemp 等系统 hwmon 设备读取温度。IT5571 仅用于风扇转速。 |
 | 变化趋势 | 每 5 秒采样，保留最近 120 个点。重启采集服务后重新积累。 |
 | 硬盘健康 | 约每 5 分钟读取直连 ATA、NVMe、SCSI 设备的 SMART 信息。展示温度、通电时间、寿命和错误计数，不发起自检。 |
 
 ### 温度卡片顺序
 
-桌面端每行四列。第一行依次显示 EC 0x09、0x04、0x05、0x06，对应 `ms03_it5571` 的 temp1 至 temp4。第二行先显示 `acpitz` 的 temp1 和 `coretemp` 的 Package id 0，随后按 Core 标签中的数字升序排列，其他传感器放在最后。窄屏按相同顺序换行。固定位置缺少通道时显示“未检测到”，已存在的通道无法读取时显示“读取失败”。
+桌面端每行四列。第一行先显示 `acpitz` 的 temp1 和 `coretemp` 的 Package id 0，随后按 Core 标签中的数字升序排列，其他传感器放在最后。窄屏按相同顺序换行。固定位置缺少通道时显示“未检测到”，已存在的通道无法读取时显示“读取失败”。
 
 ### 硬盘标识与 PCIe 位置
 
@@ -81,16 +83,15 @@ journalctl -u minisforum-monitor.service -b -n 15 --no-pager
 
 ```bash
 ms03-sensors
-sensors
+cat /sys/module/ms03_it5571/version
 dkms status -m minisforum-ms03-it5571
 modinfo -F version ms03_it5571
 journalctl -k -b | grep -Ei 'ms03_it5571|PMC2|module verification'
 ```
 
-- `ms03-sensors` 自动调用 `sensors -u` 枚举已注册传感器，再逐一读取 IT5571 的 hwmon 输入。输出可读通道数，退出码 1 表示未发现设备，2 表示没有可读转速，3 表示 lm-sensors 未列出芯片。缺失的 EC 温度会单独告警。安装期间不运行 [sensors-detect 的全总线探测](https://manpages.debian.org/trixie/lm-sensors/sensors-detect.8.en.html)。
+- `ms03-sensors` 使用 `sensors -u` 按芯片名读取系统传感器，逐一检查 IT5571 的风扇转速。退出码 1 表示未发现设备，2 表示没有可读转速，3 表示 lm-sensors 未列出芯片，4 表示旧版驱动仍在运行，需要重启以切换到新版。安装期间不运行 [sensors-detect 的全总线探测](https://manpages.debian.org/trixie/lm-sensors/sensors-detect.8.en.html)。
 - 若缺少当前内核头文件，按上文补齐后执行 `dpkg-reconfigure minisforum-ms03-it5571`。如果包尚未配置成功，用 `dpkg --configure minisforum-ms03-it5571`。启用 Secure Boot 的机器可能还需按发行版说明完成 DKMS 签名密钥登记。
 - 若提示 PMC2 被占用，请检查旧模块或其他硬件工具。旧模块仍在使用时，保存工作并在维护窗口重启。不要强制占用端口或关闭 ACPI。
-- ACPI EC 不可用时只有转速通道。需要主动关闭 EC 温度时，在 `/etc/modprobe.d/ms03-it5571.conf` 写入 `options ms03_it5571 ms03_ec_temps=0`，下次加载模块时生效。
 - 没有发现 IT5571 时面板仍可显示系统提供的 CPU 温度和磁盘数据。用 `minisforum-monitor status` 查看最近快照。网页能打开不能证明驱动已成功读取硬件。
 
 ## 从源码构建与移除
