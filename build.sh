@@ -112,7 +112,7 @@ Architecture: amd64
 Maintainer: shenlijun <shenlijun@users.noreply.github.com>
 Homepage: https://github.com/shenlijun/$name
 Installed-Size: $(du -ks --apparent-size "$root/usr" "$root/etc" | awk '{sum+=$1} END {print sum}')
-Depends: dkms (>= 3.0), build-essential, proxmox-default-headers | linux-headers-amd64, kmod, lm-sensors, python3 (>= 3.9), smartmontools (>= 7.2), systemd, iproute2
+Depends: dkms (>= 3.0), build-essential, libelf-dev, pahole, zstd, proxmox-default-headers | linux-headers-amd64, kmod, lm-sensors, python3 (>= 3.9), smartmontools (>= 7.2), systemd, iproute2
 Conflicts: $old
 Replaces: $old
 Description: Minisforum MS-03 IT5571 read-only sensors and LAN dashboard
