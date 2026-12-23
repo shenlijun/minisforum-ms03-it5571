@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="256" height="256" fill="none" stroke="#00A6D6" stroke-linecap="round" stroke-linejoin="round">
+  <title>MS-03 · 硬件监控</title>
+  <path stroke-width="5.4" d="M32 6V14 M48 6V14 M64 6V14 M32 82V90 M48 82V90 M64 82V90 M6 32H14 M6 48H14 M6 64H14 M82 32H90 M82 48H90 M82 64H90"/>
+  <rect x="15.5" y="15.5" width="65" height="65" rx="8.5" stroke-width="3.5"/>
+  <path stroke-width="3.85" d="M15.5 48H36L44.5 27L56 69L64 48H80.5"/>
+</svg>
