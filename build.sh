@@ -9,7 +9,7 @@ export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-1797984000}
 name=minisforum-ms03-it5571
 version=$(sed -n 's/^MODULE_VERSION("\([0-9.]*\)");$/\1/p' driver/ms03_it5571.c)
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-revision=5
+revision=6
 deb=${name}_${version}-${revision}_amd64.deb
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
@@ -31,7 +31,8 @@ cat >> "$dk/dkms.conf" <<'EOF'
 MAKE[0]="make -C ${kernel_source_dir} M=${dkms_tree}/${PACKAGE_NAME}/${PACKAGE_VERSION}/build modules"
 EOF
 
-install -m644 monitor/{monitor.py,smart.py,dashboard.html} "$root/usr/lib/minisforum-monitor/"
+install -m644 monitor/{monitor.py,smart.py,dashboard.html,favicon.svg} "$root/usr/lib/minisforum-monitor/"
+base64 -d monitor/favicon.ico.gz.b64 | gzip -dc > "$root/usr/lib/minisforum-monitor/favicon.ico"
 install -m644 packaging/*.service "$root/usr/lib/systemd/system/"
 install -m755 packaging/ms03-sensors "$root/usr/bin/"
 cat > "$root/usr/bin/minisforum-monitor" <<'EOF'
