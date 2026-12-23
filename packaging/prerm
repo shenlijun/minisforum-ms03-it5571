@@ -1,0 +1,20 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+name=minisforum-ms03-it5571
+version=@VERSION@
+case "$1" in
+    remove|upgrade|deconfigure)
+        if [ -d /run/systemd/system ] && [ "$1" != upgrade ]; then
+            systemctl stop minisforum-monitor.service minisforum-monitor-collector.service
+            systemctl disable minisforum-monitor.service
+        fi
+        if [ -d /sys/module/ms03_it5571 ]; then
+            modprobe -r ms03_it5571 || echo "Module busy. Reboot to complete the driver change." >&2
+        fi
+        if dkms status -m "$name" -v "$version" 2>/dev/null | grep -q "^$name/"; then
+            dkms remove -m "$name" -v "$version" --all
+        fi
+        ;;
+esac
+exit 0
