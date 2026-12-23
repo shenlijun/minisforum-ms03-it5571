@@ -353,7 +353,7 @@ esac""")
         background = re.search(r"--bg2:(#[0-9a-f]{6})", html)[1]
         palette = re.search(r"const ink=\{([^}]+)\}", html)[1]
         colors = re.findall(r"#[0-9a-f]{6}", palette)
-        self.assertEqual(len(set(colors)), 8)
+        self.assertEqual(len(set(colors)), 7)
 
         def luminance(color):
             def linear(v):
@@ -400,10 +400,11 @@ assert.match(cards()[0].children[1].children[1].children[0].d,/^M[^L]+M/);
 const stroke=row=>row.children[1].children[0].stroke;
 const resourceStrokes=cards().map(card=>stroke(card.children[1]));
 const sensorStrokes=id=>by(id).children.map(card=>stroke(card.children[2]));
-const fan=n=>({kind:'fan',chip:'ms03_it5571',channel:'fan'+n,label:'TACH'+n,
+const fan=n=>({kind:'fan',chip:'ms03_it5571',channel:'fan'+n,label:'PTWSA TACH'+n,
                value:1300,trend:[1320,1300]});
 sensors([fan(1),fan(2),fan(3)],'fan');
 const fans=sensorStrokes('fans');
+assert.deepEqual(fans,[ink.mint,ink.mint,ink.mint]);
 sensors([fan(3),fan(1)],'fan');
 assert.deepEqual(sensorStrokes('fans'),[fans[2],fans[0]]);
 const temp=(chip,n,label)=>({kind:'temp',chip,channel:'temp'+n,label,value:51});
@@ -414,14 +415,23 @@ const probes=[acpi,pkg,...Array.from({length:18},(_,i)=>core(i*2,i+2))]
              .map(s=>({...s,trend:[50,51]}));
 sensors(probes,'temp');
 const [board,pack,...cores]=sensorStrokes('temps');
-const series=[...resourceStrokes,...fans,board,pack];
-assert.equal(new Set(series).size,8);
-assert.ok([...series,...cores].every(c=>Object.values(ink).includes(c)));
-for(const step of [1,2,4]){
-  for(let i=step;i<cores.length;i++)assert.notEqual(cores[i],cores[i-step]);
-}
-sensors(probes.reverse(),'temp');
+assert.deepEqual(resourceStrokes,[ink.blue,ink.gold,ink.violet]);
+assert.deepEqual([board,pack],[ink.peach,ink.peach]);
+assert.deepEqual(cores,Array(18).fill(ink.pink));
+assert.equal(new Set([...resourceStrokes,fans[0],board,cores[0]]).size,6);
+sensors([...probes].reverse(),'temp');
 assert.deepEqual(sensorStrokes('temps'),[board,pack,...cores]);
+for(const missing of [0,1]){
+  sensors(probes.filter((_,i)=>i!==missing),'temp');
+  const tiles=by('temps').children;
+  assert.equal(tiles[missing].className,'tile absent');
+  assert.equal(stroke(tiles[1-missing].children[2]),ink.peach);
+  assert.deepEqual(tiles.slice(2).map(c=>stroke(c.children[2])),cores);
+}
+const gpu={...temp('xe',1,'GPU'),trend:[50,51]};
+sensors([gpu,probes[2]],'temp');
+assert.equal(stroke(by('temps').children[2].children[2]),ink.pink);
+assert.equal(stroke(by('temps').children[3].children[2]),ink.lime);
 const inputs=[core(12,2),ec(3),core(2,13),pkg,ec(1),temp('xe',1,'GPU'),
               ec(4),core(0,4),acpi,core(10,3),ec(2),core(1,9)];
 const labels=()=>by('temps').children.map(e=>e.children[0].children[0].textContent);
