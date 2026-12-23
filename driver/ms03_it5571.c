@@ -3,10 +3,9 @@
  * Minisforum MS-03 / PTWSA read-only IT5571 hardware monitor.
  * Derived from ltdstudio/minisforum-n5-it5571 and SirRenix's downstream
  * work via shenlijun/minisforum-it5571-fan-proxmox (ms03.2).
- * Modified 2026-12-23: PTWSA only, no control paths or raw primary EC I/O.
+ * Modified 2026-12-23: PTWSA fan tachometers only, no primary EC access.
  * Channel assignments on this firmware still require physical verification.
  */
-#include <linux/acpi.h>
 #include <linux/delay.h>
 #include <linux/dmi.h>
 #include <linux/hwmon.h>
@@ -40,14 +39,6 @@ static const struct dmi_system_id boards[] = {
 };
 MODULE_DEVICE_TABLE(dmi, boards);
 
-static bool ms03_ec_temps = true;
-module_param(ms03_ec_temps, bool, 0444);
-MODULE_PARM_DESC(ms03_ec_temps, "Expose temperature inputs via the ACPI EC");
-
-static const u8 offsets[] = { 0x09, 0x04, 0x05, 0x06 };
-static const char * const temp_labels[] = {
-	"EC 0x09", "EC 0x04", "EC 0x05", "EC 0x06"
-};
 static const char * const fan_labels[] = {
 	"PTWSA TACH1", "PTWSA TACH2", "PTWSA TACH3"
 };
@@ -63,11 +54,9 @@ struct sample {
 struct ms03 {
 	struct device *dev;
 	struct mutex lock;
-	bool temps;
 	bool resync;
 	ktime_t deadline;
 	struct sample fan[ARRAY_SIZE(tach_low)];
-	struct sample temp[ARRAY_SIZE(offsets)];
 };
 
 /* The whole high/low/high sequence shares a one-second poll budget. */
@@ -143,35 +132,13 @@ static int read_rpm(struct ms03 *data, int channel, long *value)
 	return -EAGAIN;
 }
 
-static int read_temp(int channel, long *value)
-{
-#ifdef CONFIG_ACPI
-	u8 raw;
-	int ret = ec_read(offsets[channel], &raw);
-
-	if (ret)
-		return ret;
-	if (!raw || raw == 0xff)
-		return -ENODATA;
-	*value = (long)(s8)raw * 1000;
-	return 0;
-#else
-	return -EOPNOTSUPP;
-#endif
-}
-
 static umode_t visible(const void *priv, enum hwmon_sensor_types type,
 		       u32 attr, int channel)
 {
-	const struct ms03 *data = priv;
-
 	if (channel < 0)
 		return 0;
 	if (type == hwmon_fan && channel < ARRAY_SIZE(tach_low) &&
 	    (attr == hwmon_fan_input || attr == hwmon_fan_label))
-		return 0444;
-	if (type == hwmon_temp && data->temps && channel < ARRAY_SIZE(offsets) &&
-	    (attr == hwmon_temp_input || attr == hwmon_temp_label))
 		return 0444;
 	return 0;
 }
@@ -183,21 +150,15 @@ static int ms03_read(struct device *dev, enum hwmon_sensor_types type,
 	struct sample *s;
 	int ret;
 
-	if (!visible(data, type, attr, channel))
+	if (!visible(data, type, attr, channel) || attr != hwmon_fan_input)
 		return -EOPNOTSUPP;
-	if (type == hwmon_fan && attr == hwmon_fan_input)
-		s = &data->fan[channel];
-	else if (type == hwmon_temp && attr == hwmon_temp_input)
-		s = &data->temp[channel];
-	else
-		return -EOPNOTSUPP;
+	s = &data->fan[channel];
 
 	if (mutex_lock_killable(&data->lock))
 		return -EINTR;
 	/* Cache errors too, so polling a missing channel cannot flood the EC. */
 	if (!s->valid || time_after_eq(jiffies, s->updated + HZ)) {
-		s->err = type == hwmon_fan ? read_rpm(data, channel, &s->value) :
-					     read_temp(channel, &s->value);
+		s->err = read_rpm(data, channel, &s->value);
 		s->updated = jiffies;
 		s->valid = true;
 	}
@@ -211,14 +172,10 @@ static int ms03_read(struct device *dev, enum hwmon_sensor_types type,
 static int ms03_label(struct device *dev, enum hwmon_sensor_types type,
 		      u32 attr, int channel, const char **label)
 {
-	if (!visible(dev_get_drvdata(dev), type, attr, channel))
+	if (!visible(dev_get_drvdata(dev), type, attr, channel) ||
+	    attr != hwmon_fan_label)
 		return -EOPNOTSUPP;
-	if (type == hwmon_fan && attr == hwmon_fan_label)
-		*label = fan_labels[channel];
-	else if (type == hwmon_temp && attr == hwmon_temp_label)
-		*label = temp_labels[channel];
-	else
-		return -EOPNOTSUPP;
+	*label = fan_labels[channel];
 	return 0;
 }
 
@@ -228,10 +185,8 @@ static const struct hwmon_ops ops = {
 	.read_string = ms03_label,
 };
 
-#define T_CH (HWMON_T_INPUT | HWMON_T_LABEL)
 #define F_CH (HWMON_F_INPUT | HWMON_F_LABEL)
 static const struct hwmon_channel_info *channels[] = {
-	HWMON_CHANNEL_INFO(temp, T_CH, T_CH, T_CH, T_CH),
 	HWMON_CHANNEL_INFO(fan, F_CH, F_CH, F_CH),
 	NULL
 };
@@ -254,14 +209,10 @@ static int __init ms03_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	data->dev = dev;
 	mutex_init(&data->lock);
-#ifdef CONFIG_ACPI
-	data->temps = ms03_ec_temps && ec_get_handle();
-#endif
 	hwmon = devm_hwmon_device_register_with_info(dev, DRV_NAME, data, &chip, NULL);
 	if (IS_ERR(hwmon))
 		return PTR_ERR(hwmon);
-	dev_info(dev, "MS-03 / PTWSA read-only, ACPI EC temperatures %s\n",
-		 data->temps ? "enabled" : "unavailable or disabled");
+	dev_info(dev, "MS-03 / PTWSA read-only fan tachometers\n");
 	return 0;
 }
 
@@ -287,6 +238,6 @@ static void __exit ms03_exit(void)
 module_init(ms03_init);
 module_exit(ms03_exit);
 MODULE_AUTHOR("ltdstudio, SirRenix and shenlijun");
-MODULE_DESCRIPTION("Minisforum MS-03 PTWSA IT5571 read-only sensors");
+MODULE_DESCRIPTION("Minisforum MS-03 PTWSA IT5571 read-only fan tachometers");
 MODULE_LICENSE("GPL");
-MODULE_VERSION("0.1.0");
+MODULE_VERSION("0.1.1");
