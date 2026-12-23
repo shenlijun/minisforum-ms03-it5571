@@ -9,7 +9,7 @@ export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-1797984000}
 name=minisforum-ms03-it5571
 version=$(sed -n 's/^MODULE_VERSION("\([0-9.]*\)");$/\1/p' driver/ms03_it5571.c)
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-revision=2
+revision=1
 deb=${name}_${version}-${revision}_amd64.deb
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
