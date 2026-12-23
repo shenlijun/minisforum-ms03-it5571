@@ -153,6 +153,68 @@ esac""")
         self.write(self.chip + "name", "other")
         self.assertIn("IT5571", m.snapshot()["warning"])
 
+    def test_cpu_intervals(self):
+        m = monitor.Monitor(self.fs / "sys")
+        def sample(counters, ids=(0, 2)):
+            self.write("proc/stat", "cpu  " + counters +
+                       "".join(f"\ncpu{i}  0 0 0 0 0 0 0 0" for i in ids))
+            return m.snapshot()["resources"]["cpu"]
+        first = sample("10 0 0 20 0 0 0 0 5 0")
+        self.assertTrue(first["warming_up"])
+        self.assertIsNone(first["percent"])
+        self.assertEqual(first["logical_cpus"], 2)
+        # Guest ticks are already in user. Idle and iowait total 60 of 100.
+        second = sample("40 0 10 70 10 0 0 0 25 0")
+        self.assertEqual(second["trend"], [None, 40.0])
+        self.assertEqual(sample("40 0 10 80 10 0 0 0")["percent"], 0)
+        self.assertEqual(sample("50 0 10 80 9 0 0 0")["percent"], 100)
+        self.assertIsNone(sample("50 0 10 80 9 0 0 0")["percent"])
+        self.assertIsNone(sample("1 0 0 0 0 0 0 0")["percent"])
+        self.assertTrue(sample("2 0 0 0 0 0 0 0", (0,))["warming_up"])
+        self.assertIsNone(sample("bad data")["percent"])
+
+    def test_live_frequency(self):
+        m = monitor.Monitor(self.fs / "sys")
+        self.write("proc/stat", "cpu 1 0 0 0 0 0 0 0\ncpu0 1\ncpu2 0\ncpu10 0")
+        base = "sys/devices/system/cpu/cpu"
+        self.write(base + "0/cpufreq/cpuinfo_cur_freq", "4200000")
+        self.write(base + "0/cpufreq/scaling_cur_freq", "2600000")
+        self.write(base + "2/cpufreq/cpuinfo_cur_freq", "<unknown>")
+        self.write(base + "2/cpufreq/scaling_cur_freq", "2100000")
+        self.write(base + "10/cpufreq/scaling_cur_freq", "0")
+        self.write("proc/cpuinfo", "processor : 0\ncpu MHz : 900\n\n"
+                   "processor : 1\ncpu MHz : 800\n\nprocessor : 10\ncpu MHz : 1200.000")
+        data = m.snapshot()["resources"]["frequency"]
+        self.assertEqual(data, dict(avg_mhz=2500, min_mhz=1200, max_mhz=4200,
+                                    count=3, trend=[2500]))
+        shutil.rmtree(self.fs / "sys/devices")
+        self.assertEqual(m.snapshot()["resources"]["frequency"]["trend"], [2500, 1050])
+        self.write("proc/cpuinfo", "processor : 0\ncpu MHz : NaN\nprocessor : 2\ncpu MHz : inf")
+        self.assertIsNone(m.snapshot()["resources"]["frequency"]["avg_mhz"])
+
+    def test_memory_available(self):
+        m = monitor.Monitor(self.fs / "sys")
+        self.write("proc/meminfo", "MemTotal: 8388608 kB\nMemFree: 16 kB\n"
+                   "MemAvailable: 6291456 kB\nSwapTotal: 1024 kB")
+        self.assertEqual(m.snapshot()["resources"]["memory"],
+                         dict(total_bytes=8 << 30, used_bytes=2 << 30,
+                              available_bytes=6 << 30, percent=25, trend=[25]))
+        for info in ("MemTotal: 1 kB", "MemTotal: 1 kB\nMemAvailable: 2 kB",
+                     "MemTotal: 0 kB\nMemAvailable: 0 kB"):
+            self.write("proc/meminfo", info)
+            self.assertIsNone(m.snapshot()["resources"]["memory"]["percent"])
+        self.write("proc/meminfo", "MemTotal: 10 kB\nMemAvailable: 0 kB")
+        self.assertEqual(m.snapshot()["resources"]["memory"]["percent"], 100)
+
+    def test_resource_history_and_unavailable(self):
+        m = monitor.Monitor(self.fs / "sys")
+        for _ in range(125):
+            data = json.loads(monitor.serialize(m.snapshot()))
+        for item in data["resources"].values():
+            self.assertEqual(item["trend"], [None] * 120)
+        self.assertEqual(data["sensors"][1]["value"], 1380)
+        self.assertEqual(data["warning"], "")
+
     def test_fan_only_module(self):
         src, = (self.pkg / "usr/src").glob("*/ms03_it5571.c")
         text = src.read_text()
@@ -287,14 +349,29 @@ esac""")
 const assert=require("node:assert/strict");
 class Element {
   constructor(){this.children=[];this.dataset={}}
+  setAttribute(k,v){this[k]=v}
   append(e){this.children.push(e)}
   replaceChildren(){this.children=[]}
   get childElementCount(){return this.children.length}
   querySelectorAll(){return this.children.filter(e=>e.open)}
 }
 const page={};
-const document={createElement:()=>new Element(),
+const document={createElement:()=>new Element(),createElementNS:()=>new Element(),
     getElementById:id=>page[id]??=new Element()};
+const cards=()=>by('resources').children;
+const readings=()=>cards().map(c=>c.children[1].children[0].children[0].textContent);
+resources();
+assert.deepEqual(readings(),['—','—','—']);
+resources({cpu:{warming_up:true}});
+assert.equal(cards()[0].children[2].textContent,'等待下一次采样');
+resources({cpu:{percent:0,logical_cpus:16,trend:[25,null,0]},
+           frequency:{avg_mhz:3250,min_mhz:800,max_mhz:5100,trend:[3000,3250]},
+           memory:{percent:25,total_bytes:8*2**30,used_bytes:2*2**30,trend:[25,25]}});
+assert.deepEqual(readings(),['0.0','3.25','25.0']);
+assert.match(cards()[0].children[2].textContent,/16 个逻辑 CPU/);
+assert.match(cards()[1].children[2].textContent,/0.80–5.10 GHz/);
+assert.equal(cards()[2].children[2].textContent,'已用 2.00 / 8.00 GiB');
+assert.match(cards()[0].children[1].children[1].children[0].d,/^M[^L]+M/);
 const temp=(chip,n,label)=>({kind:'temp',chip,channel:'temp'+n,label,value:51});
 const ec=n=>temp('ms03_it5571',n,'EC '+n);
 const core=(id,n)=>temp('coretemp',n,'Core '+id);
