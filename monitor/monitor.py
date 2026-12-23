@@ -2,8 +2,11 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """MS-03 hardware monitor for Debian / PVE. No writable hwmon API or control socket."""
 import argparse
+import base64
 import collections
 import concurrent.futures
+import gzip
+import html
 import ipaddress
 import json
 import logging
@@ -142,8 +145,7 @@ class Monitor:
         self.previous_ids = []
         self.history = {}
         self.smart = dict(smart_at=0, disks=[], smart_error="")
-        self.identity = dict(host=socket.gethostname(),
-                             product=smart.read(root / "class/dmi/id/product_name"),
+        self.identity = dict(product=smart.read(root / "class/dmi/id/product_name"),
                              board=smart.read(root / "class/dmi/id/board_name"))
 
     def resources(self):
@@ -176,7 +178,7 @@ class Monitor:
             warning = "未发现 IT5571 风扇转速通道，请检查 ms03_it5571 模块和内核日志。"
         if any(s["value"] is None for s in sensors):
             warning += " 部分通道暂时不可读。"
-        return dict(**self.identity, **self.smart, time=int(time.time()),
+        return dict(host=socket.gethostname(), **self.identity, **self.smart, time=int(time.time()),
                     resources=resources, sensors=sensors, warning=warning.strip())
 
 
@@ -232,23 +234,28 @@ class ReadOnly(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/":
-            body, mime = self.server.page, "text/html"
+            # Resolve the system name even before the first collector snapshot.
+            host = html.escape(socket.gethostname()).encode("utf-8", "replace")
+            body = self.server.page.replace(b"{{hostname}}", host, 1)
+            mime = "text/html; charset=utf-8"
+        elif self.path in self.server.icons:
+            body, mime = self.server.icons[self.path]
         elif self.path == "/api/status":
             try:
                 body = self.server.snapshot.read_bytes()
             except OSError:
                 self.send_error(503, "Waiting for collector")
                 return
-            mime = "application/json"
+            mime = "application/json; charset=utf-8"
         else:
             self.send_error(404)
             return
         self.send_response(200)
-        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; "
+        self.send_header("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; "
                          "script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
         self.end_headers()
         if self.command != "HEAD":
@@ -323,9 +330,18 @@ class LanServer(ThreadingHTTPServer):
 
 def server(port=PORT, snapshot=SNAPSHOT):
     page = PAGE.read_bytes()
+    logo = PAGE.with_name("favicon.svg").read_bytes()
+    ico = PAGE.with_name("favicon.ico")
+    # The DEB contains the decoded ICO. A source checkout has its text archive.
+    if ico.exists():
+        icon = ico.read_bytes()
+    else:
+        icon = gzip.decompress(base64.b64decode(ico.with_suffix(".ico.gz.b64").read_bytes()))
     address = lan_address(os.environ.get("LAN_IP", "auto").strip())
     http = LanServer((address, port), ReadOnly)
     http.page, http.snapshot = page, snapshot
+    http.icons = {"/favicon.ico": (icon, "image/x-icon"),
+                  "/favicon.svg": (logo, "image/svg+xml")}
     return http
 
 
