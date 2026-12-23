@@ -39,7 +39,6 @@ class Package(unittest.TestCase):
         self.write(self.chip + "name", "ms03_it5571")
         self.write(self.chip + "fan1_input", "0")
         self.write(self.chip + "fan2_input", "1380")
-        self.write(self.chip + "temp1_input", "42000")
         self.write(self.chip + "pwm1_input", "100")
         self.write("run/systemd/system/marker")
         self.write("lib/modules/test/build/Makefile")
@@ -47,7 +46,7 @@ class Package(unittest.TestCase):
         self.stub("uname", "echo test")
         self.stub("dkms", """
 case "$1" in
-    status) if [ -f registered ]; then echo 'minisforum-ms03-it5571/0.1.0: added'; fi ;;
+    status) if [ -f registered ]; then echo 'minisforum-ms03-it5571/0.1.1: added'; fi ;;
     add) touch registered ;;
     remove) rm -f registered ;;
 esac""")
@@ -134,7 +133,8 @@ esac""")
         out = self.script(tool)
         self.assertIn("0 RPM", out)
         self.assertIn("2/3", out)
-        self.assertIn("1/4", out)
+        self.assertNotIn("EC temperature", out)
+        self.assertIn("ms03_it5571-*", self.log.read_text())
         self.stub("sensors", "echo coretemp-isa-0000")
         self.script(tool, status=3)
         for f in (self.fs / self.chip).glob("fan*_input"):
@@ -146,11 +146,58 @@ esac""")
     def test_samples(self):
         m = monitor.Monitor(self.fs / "sys")
         data = m.snapshot()
-        self.assertEqual([s["value"] for s in data["sensors"]], [0, 1380, 42.0])
+        self.assertEqual([s["value"] for s in data["sensors"]], [0, 1380])
+        self.assertEqual(data["warning"], "")
         self.write(self.chip + "fan1_input", "65535")
         self.assertEqual(m.snapshot()["sensors"][0]["trend"], [0, None])
         self.write(self.chip + "name", "other")
         self.assertIn("IT5571", m.snapshot()["warning"])
+
+    def test_fan_only_module(self):
+        src, = (self.pkg / "usr/src").glob("*/ms03_it5571.c")
+        text = src.read_text()
+        self.assertIn("HWMON_CHANNEL_INFO(fan, F_CH, F_CH, F_CH)", text)
+        for old in ("ec_read(", "ec_get_handle(", "ms03_ec_temps", "hwmon_temp",
+                    "HWMON_CHANNEL_INFO(temp", "HWMON_T_INPUT", "read_temp("):
+            self.assertNotIn(old, text)
+
+    def test_legacy_attributes_never_read(self):
+        for i in range(1, 5):
+            self.write(self.chip + f"temp{i}_input", "42000")
+            self.write(self.chip + f"temp{i}_label", f"EC {i}")
+        for i, chip in enumerate(("acpitz", "coretemp")):
+            hw = f"sys/class/hwmon/hwmon{i}/"
+            self.write(hw + "name", chip)
+            self.write(hw + "temp1_input", "41000")
+        self.write(hw + "temp1_label", "Package id 0")
+        with patch.object(smart, "read", wraps=smart.read) as reader:
+            data = monitor.Monitor(self.fs / "sys").snapshot()
+        for call in reader.call_args_list:
+            path = call.args[0]
+            if path.parent.name == "hwmon9":
+                self.assertFalse(path.name.startswith("temp"), path)
+        self.assertEqual([s["chip"] for s in data["sensors"] if s["kind"] == "temp"],
+                         ["acpitz", "coretemp"])
+        self.assertEqual(data["warning"], "")
+
+    def test_busy_legacy_module(self):
+        self.write("sys/module/ms03_it5571/parameters/ms03_ec_temps", "Y")
+        self.stub("modprobe", 'if [ "$1" = -r ]; then exit 1; fi')
+        info = self.script("DEBIAN/postinst", "configure", "0.1.0-2")
+        self.assertIn("modprobe -r ms03_it5571", self.log.read_text())
+        self.assertIn("busy", info)
+        # Opening any of these legacy inputs would block and time out.
+        for i in range(1, 5):
+            os.mkfifo(self.fs / self.chip / f"temp{i}_input")
+        self.stub("sensors", "echo coretemp-isa-0000")
+        output = self.script("usr/bin/ms03-sensors", status=4)
+        args, = [line for line in self.log.read_text().splitlines()
+                 if line.startswith("sensors ")]
+        self.assertIn("coretemp-*", args)
+        self.assertIn("acpitz-*", args)
+        self.assertNotIn("it5571", args)
+        self.assertIn("1380 RPM", output)
+        self.assertIn("Reboot", output)
 
     def test_lan(self):
         ip = "192.168.68.10"
@@ -256,14 +303,18 @@ const inputs=[core(12,2),ec(3),core(2,13),pkg,ec(1),temp('xe',1,'GPU'),
               ec(4),core(0,4),acpi,core(10,3),ec(2),core(1,9)];
 const labels=()=>by('temps').children.map(e=>e.children[0].children[0].textContent);
 sensors(inputs,'temp');
-assert.deepEqual(labels(),['EC 1','EC 2','EC 3','EC 4','temp1','Package id 0',
-                           'Core 0','Core 1','Core 2','Core 10','Core 12','GPU']);
+assert.deepEqual(labels(),['temp1','Package id 0','Core 0','Core 1','Core 2',
+                           'Core 10','Core 12','GPU']);
+assert.equal(by('tempCount').textContent,8);
 sensors([ec(4),core(5,2),acpi],'temp');
-assert.equal(by('tempCount').textContent,3);
-assert.equal(labels()[3],'EC 4');
-assert.equal(labels()[4],'temp1');
-assert.equal(labels()[6],'Core 5');
-assert.equal(by('temps').children[5].className,'tile absent');
+assert.equal(by('tempCount').textContent,2);
+assert.deepEqual(labels(),['temp1','Package id 0','Core 5']);
+assert.equal(by('temps').children[1].className,'tile absent');
+sensors([ec(1),ec(2),ec(3),ec(4)],'temp');
+assert.equal(by('tempCount').textContent,0);
+assert.equal(by('temps').children[0].className,'empty');
+sensors([{kind:'fan',chip:'ms03_it5571',channel:'fan1',label:'TACH1',value:0}],'fan');
+assert.equal(by('fanCount').textContent,1);
 const disk={device:'/dev/nvme1',kind:'NVMe',notes:[],metrics:{},serial:'<SN>',
             pci_bdf:'0000:04:00.0',pcie_path:'/sys/devices/pci0000:00/0000:04:00.0'};
 const render=t=>disks({smart_at:t,disks:[disk]});
