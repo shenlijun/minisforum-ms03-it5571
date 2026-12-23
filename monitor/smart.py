@@ -9,6 +9,9 @@ from pathlib import Path
 
 SMARTCTL = "/usr/sbin/smartctl"
 DISK = re.compile(r"(?:sd[a-z]+|hd[a-z]+|nvme[0-9]+n[0-9]+)")
+CONTROLLER = re.compile(r"nvme[0-9]+")
+# VMD can expose domains wider than the usual four hexadecimal digits.
+PCI_BDF = re.compile(r"[0-9a-f]{4,8}:[0-9a-f]{2}:[01][0-9a-f]\.[0-7]", re.I)
 ATA = {5: "reallocated", 187: "reported", 197: "pending",
        198: "uncorrectable", 199: "crc"}
 
@@ -24,6 +27,54 @@ def integer(value):
     return value if type(value) is int and value >= 0 else None
 
 
+def resolve_device(path):
+    try:
+        return path.resolve(strict=True)
+    except (OSError, RuntimeError):
+        # Hot removal or a broken/circular link must not stop the scan.
+        return None
+
+
+def controller_names(path):
+    if not path.name.startswith("nvme"):
+        return [path.name]
+    device = path / "device"
+    target = resolve_device(device)
+    if target and CONTROLLER.fullmatch(target.name):
+        return [target.name]
+    # Native multipath: the block device can point to a virtual subsystem.
+    # Follow its controller links instead of assuming equal instance numbers.
+    if target and target.name.startswith("nvme-subsys"):
+        return sorted(p.name for p in device.glob("nvme[0-9]*")
+                      if CONTROLLER.fullmatch(p.name) and resolve_device(p))
+    return [path.name.rsplit("n", 1)[0]]
+
+
+def identity(root, path, dev):
+    device = path / "device"
+    candidates = [device, path]
+    if CONTROLLER.fullmatch(dev):
+        ctrl = root / "class/nvme" / dev
+        candidates = [ctrl, device / dev, *candidates, ctrl / "device"]
+    serial = ""
+    pcie_path = bdf = None
+    for node in candidates:
+        resolved = resolve_device(node)
+        if not resolved:
+            continue
+        if not serial and not PCI_BDF.fullmatch(resolved.name):
+            serial = read(node / "serial")[:128]
+        if bdf is None:
+            # Use the endpoint/host adapter nearest the disk, not a bridge.
+            for part in reversed(resolved.parts):
+                if PCI_BDF.fullmatch(part):
+                    pcie_path, bdf = str(resolved), part.lower()
+                    break
+        if serial and bdf:
+            break
+    return dict(serial=serial or None, pcie_path=pcie_path, pci_bdf=bdf)
+
+
 def devices(root):
     # Only whole disks from /sys/block.
     # Inspect the NVMe controller once even with several namespaces.
@@ -35,20 +86,18 @@ def devices(root):
         if read(path / "device/type") not in ("", "0", "14"):
             continue
         nvme = name.startswith("nvme")
-        dev = name
-        if nvme:
-            dev = name.rsplit("n", 1)[0]
-        if dev in seen:
-            continue
-        seen.add(dev)
         vendor = read(path / "device/vendor")
         kind = "NVMe" if nvme else ("ATA" if vendor == "ATA" or name.startswith("hd") else "SCSI")
         sectors = read(path / "size")
         # Namespace capacity is not the capacity of its controller.
         size = int(sectors) * 512 if sectors.isdecimal() and not nvme else None
-        yield dict(device="/dev/" + dev, model=read(path / "device/model"),
-                   kind=kind, capacity=size, state="unknown", notes=[], metrics={},
-                   hours=None, temp=None)
+        for dev in controller_names(path):
+            if dev in seen:
+                continue
+            seen.add(dev)
+            yield dict(device="/dev/" + dev, model=read(path / "device/model"),
+                       kind=kind, capacity=size, state="unknown", notes=[], metrics={},
+                       hours=None, temp=None, **identity(root, path, dev))
 
 
 def command(d):
@@ -81,6 +130,9 @@ def parse(d, report, rc):
     model = report.get("model_name") or report.get("scsi_model_name")
     if isinstance(model, str) and model.strip():
         d["model"] = model.strip()[:128]
+    serial = report.get("serial_number")
+    if not d.get("serial") and isinstance(serial, str) and serial.strip():
+        d["serial"] = serial.strip()[:128]
     cap = integer(section(report, "user_capacity").get("bytes"))
     if d["kind"] == "NVMe":
         cap = integer(report.get("nvme_total_capacity")) or cap
