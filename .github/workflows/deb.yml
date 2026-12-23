@@ -1,0 +1,137 @@
+name: Build and release MS-03
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a new release after verification
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  dkms:
+    name: DKMS on ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: debian12, suite: bookworm}
+          - {target: debian13, suite: trixie}
+          - {target: pve9, suite: trixie}
+    container: debian:${{ matrix.suite }}-slim
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      TARGET: ${{ matrix.target }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install build tools and kernel headers
+        run: |
+          set -euo pipefail
+          apt-get update -qq
+          apt-get install -y --no-install-recommends ca-certificates curl git
+          headers=linux-headers-amd64
+          if [[ $TARGET == pve9 ]]; then
+            key=/usr/share/keyrings/proxmox-archive-keyring.gpg
+            curl -fsSL --retry 3 https://enterprise.proxmox.com/debian/proxmox-archive-keyring-trixie.gpg -o "$key"
+            echo "136673be77aba35dcce385b28737689ad64fd785a797e57897589aed08db6e45  $key" | sha256sum -c -
+            echo "deb [signed-by=$key] http://download.proxmox.com/debian/pve trixie pve-no-subscription" > /etc/apt/sources.list.d/pve.list
+            apt-get update -o APT::Update::Error-Mode=any -qq
+            headers=proxmox-default-headers
+          fi
+          apt-get install -y --no-install-recommends dkms build-essential kmod "$headers" python3 lm-sensors xz-utils zstd
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Verify package and run isolated tests
+        run: |
+          set -euo pipefail
+          bash build.sh
+          apt-get -s install ./dist/*.deb
+          python3 -B -m unittest discover -s tests -v
+      - name: Exercise DKMS inside the container without loading the module
+        run: |
+          set -euo pipefail
+          trap 'find /var/lib/dkms -name make.log -exec cat {} + || true' ERR
+          dpkg-deb -R dist/*.deb /tmp/unpacked
+          cp -r /tmp/unpacked/usr/src/* /usr/src/
+          test ! -d /run/systemd/system
+          /tmp/unpacked/DEBIAN/postinst configure
+          dkms status
+          seen=0
+          for dir in /lib/modules/*; do
+            [[ -f $dir/build/Makefile ]] || continue
+            k=${dir##*/}
+            ko=$(find "$dir" -type f -name 'ms03_it5571.ko*' -print -quit)
+            test -n "$ko"
+            echo "Built on $k"
+            modinfo "$ko"
+            modinfo -F alias "$ko" | grep PTWSA
+            if [[ $TARGET == pve9 ]]; then [[ $k == *-pve ]]; fi
+            seen=1
+          done
+          test "$seen" = 1
+          /tmp/unpacked/DEBIAN/prerm remove
+          test -z "$(find /lib/modules -name 'ms03_it5571.ko*' -print -quit)"
+
+  release:
+    name: Publish verified DEB
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    needs: dkms
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Rebuild and check the exact release package
+        run: |
+          set -euo pipefail
+          bash build.sh
+          cp dist/*.sha256 /tmp/expected.sha256
+          bash build.sh
+          (cd dist && sha256sum -c /tmp/expected.sha256)
+          python3 -B -m unittest discover -s tests -v
+          sed -n '/^<script>$/,/^<\/script>$/p' monitor/dashboard.html | sed '1d;$d' | node --check
+      - name: Publish and download both assets for verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          deb=$(basename dist/*.deb)
+          version=$(dpkg-deb -f "dist/$deb" Version)
+          tag="v$version"
+          cat > /tmp/notes.md <<EOF
+          **Minisforum MS-03 / PTWSA · 仅适用于 amd64 宿主机**
+
+          一个 DEB 安装 IT5571 DKMS 驱动、lm-sensors 检测、SMART 采集和只读 Web 面板。风扇由 BIOS 调速。
+          安装会替换旧的独立驱动包和监控包，请先核对 APT 提示。
+          下载两个附件，在宿主机 root 终端执行以下命令。
+
+          ~~~bash
+          sha256sum -c $deb.sha256 &&
+          apt update &&
+          apt install ./$deb
+          ms03-sensors
+          ~~~
+
+          管理网访问 http://内网IPv4:9571/ ，仅限可信网络，HTTP 无认证。
+          已通过 Debian 12、Debian 13、PVE 9 内核头文件的 DKMS 编译和安装/移除测试。
+          尚需实机核对读数及物理通道映射。[安装与排错](https://github.com/$GITHUB_REPOSITORY/blob/$tag/README.md)
+          EOF
+          gh release create "$tag" --target "$GITHUB_SHA" --title "MS-03 IT5571 $version" \
+            --notes-file /tmp/notes.md "dist/$deb" "dist/$deb.sha256"
+          mkdir /tmp/check-release
+          gh release download "$tag" --dir /tmp/check-release -p "$deb" -p "$deb.sha256"
+          cmp "dist/$deb.sha256" "/tmp/check-release/$deb.sha256"
+          (cd /tmp/check-release && sha256sum -c "$deb.sha256")
+          gh release view "$tag" --json url,assets
