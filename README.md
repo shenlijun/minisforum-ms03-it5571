@@ -22,7 +22,7 @@ cat /sys/class/dmi/id/{sys_vendor,product_name,board_name}
 在下载目录执行。校验文件用于核对完整性，安装只需要一个 DEB。APT 需要能访问已配置的软件源以补齐系统依赖。
 
 ```bash
-deb=minisforum-ms03-it5571_0.1.1-2_amd64.deb
+deb=minisforum-ms03-it5571_0.1.1-3_amd64.deb
 sha256sum -c "$deb.sha256" &&
 apt update &&
 apt install "./$deb"
@@ -70,7 +70,7 @@ journalctl -u minisforum-monitor.service -b -n 15 --no-pager
 
 ### 温度卡片顺序
 
-桌面端每行四列。第一行先显示 `acpitz` 的 temp1 和 `coretemp` 的 Package id 0，随后按 Core 标签中的数字升序排列，其他传感器放在最后。窄屏按相同顺序换行。固定位置缺少通道时显示“未检测到”，已存在的通道无法读取时显示“读取失败”。
+第一行仅显示两张等宽卡片，左侧为 `temp1 · acpitz`，右侧为 `Package id 0 · coretemp`。Core 从第二行开始按编号升序排列，其他传感器放在最后。桌面端每行四个 Core，每张首行卡片与下方两列对齐。窄屏仍保留首行两张卡片，后续每行两张，屏幕宽度不超过 355 像素时后续每行一张。固定位置缺少通道时显示“未检测到”，已存在的通道无法读取时显示“读取失败”。
 
 ### 硬盘标识与 PCIe 位置
 
