@@ -22,7 +22,7 @@ cat /sys/class/dmi/id/{sys_vendor,product_name,board_name}
 在下载目录执行。校验文件用于核对完整性，安装只需要一个 DEB。APT 需要能访问已配置的软件源以补齐系统依赖。
 
 ```bash
-deb=minisforum-ms03-it5571_0.1.1-1_amd64.deb
+deb=minisforum-ms03-it5571_0.1.1-2_amd64.deb
 sha256sum -c "$deb.sha256" &&
 apt update &&
 apt install "./$deb"
@@ -58,10 +58,15 @@ journalctl -u minisforum-monitor.service -b -n 15 --no-pager
 
 | 监测内容 | 读取方式 |
 | --- | --- |
+| CPU 使用率 | 对比相邻两次 `/proc/stat` 的整机 CPU 计数，扣除空闲和 I/O 等待时间，虚拟机运行时间只计一次。首次采样或在线 CPU 变化后，等待下一次采样。 |
+| CPU 实时频率 | 显示采样时各逻辑 CPU 的平均频率及最低、最高值（GHz）。优先读取 sysfs 的 `cpuinfo_cur_freq`，再读 `scaling_cur_freq`，缺失时按编号从 `/proc/cpuinfo` 补齐。仅统计有有效读数的 CPU，数值取决于驱动上报。 |
+| 内存占用 | 从 `/proc/meminfo` 读取 `MemTotal` 和 `MemAvailable`，两者之差为已用内存。显示占用率、已用和总容量（GiB），不含交换空间。 |
 | 风扇转速 | PMC2 端口 0x68 和 0x6c，仅发送读转速命令。高低字节交叉校验，0 RPM 与读取失败分开显示。 |
 | 温度 | 从 acpitz、coretemp 等系统 hwmon 设备读取温度。IT5571 仅用于风扇转速。 |
 | 变化趋势 | 每 5 秒采样，保留最近 120 个点。重启采集服务后重新积累。 |
 | 硬盘健康 | 约每 5 分钟读取直连 ATA、NVMe、SCSI 设备的 SMART 信息。展示温度、通电时间、寿命和错误计数，不发起自检。 |
+
+系统资源卡片显示宿主机的整体用量。三项指标每 5 秒更新，折线分别显示 CPU 使用率、平均频率和内存占用率。缺失的读数显示为“—”，趋势线在缺失处断开。`GET /api/status` 中的 `resources` 包含 `cpu`、`frequency` 和 `memory`，频率以 MHz 返回，内存容量以字节返回。`minisforum-monitor once` 会单独间隔至少 250 毫秒采样两次以计算 CPU 使用率。
 
 ### 温度卡片顺序
 
