@@ -91,5 +91,5 @@ python3 -B -m unittest discover -s tests -v
 
 GPL-2.0-only，详见 [LICENSE](LICENSE)。本社区项目与设备厂商无隶属关系。
 
-- [MS-03 驱动分支 7977614](https://github.com/shenlijun/minisforum-it5571-fan-proxmox/tree/7977614) 继承 [ltdstudio](https://github.com/ltdstudio/minisforum-n5-it5571) 和 [SirRenix](https://github.com/SirRenix/minisforum-n5pro-fan-proxmox) 的工作。此处仅保留 PTWSA 只读路径。
-- [监控分支 b6f7290](https://github.com/shenlijun/minisforum-it5571-monitor/tree/b6f7290) 来自 [SirRenix/n5-fangov](https://github.com/SirRenix/n5-fangov)，沿用局域网面板与 SMART 采集设计。
+- [MS-03 驱动源码](https://github.com/shenlijun/minisforum-ms03-it5571/blob/main/driver/ms03_it5571.c) 基于 [ltdstudio/minisforum-n5-it5571](https://github.com/ltdstudio/minisforum-n5-it5571) 和 [SirRenix/minisforum-n5pro-fan-proxmox](https://github.com/SirRenix/minisforum-n5pro-fan-proxmox) 改编，仅保留 PTWSA 主板的只读监测功能。
+- [Web 面板与采集程序](https://github.com/shenlijun/minisforum-ms03-it5571/tree/main/monitor) 参考了 [SirRenix/n5-fangov](https://github.com/SirRenix/n5-fangov) 的设计，提供局域网监控、传感器趋势和硬盘 SMART 信息。
