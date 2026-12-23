@@ -22,7 +22,7 @@ cat /sys/class/dmi/id/{sys_vendor,product_name,board_name}
 在下载目录执行。校验文件用于核对完整性，安装只需要一个 DEB。APT 需要能访问已配置的软件源以补齐系统依赖。
 
 ```bash
-deb=minisforum-ms03-it5571_0.1.1-3_amd64.deb
+deb=minisforum-ms03-it5571_0.1.1-4_amd64.deb
 sha256sum -c "$deb.sha256" &&
 apt update &&
 apt install "./$deb"
@@ -67,6 +67,10 @@ journalctl -u minisforum-monitor.service -b -n 15 --no-pager
 | 硬盘健康 | 约每 5 分钟读取直连 ATA、NVMe、SCSI 设备的 SMART 信息。展示温度、通电时间、寿命和错误计数，不发起自检。 |
 
 系统资源卡片显示宿主机的整体用量。三项指标每 5 秒更新，折线分别显示 CPU 使用率、平均频率和内存占用率。缺失的读数显示为“—”，趋势线在缺失处断开。`GET /api/status` 中的 `resources` 包含 `cpu`、`frequency` 和 `memory`，频率以 MHz 返回，内存容量以字节返回。`minisforum-monitor once` 会单独间隔至少 250 毫秒采样两次以计算 CPU 使用率。
+
+### 趋势曲线配色
+
+CPU 使用率、实时频率和内存占用分别用蓝色、金色和紫色。TACH1、TACH2、TACH3 分别用薄荷绿、粉色和黄绿色，某一路缺失时其他通道保持原色。ACPI 和 CPU 封装温度分别用青色和橙色。下方的 Core 按显示顺序循环使用六种颜色，方便区分相邻曲线。曲线颜色只用于区分指标，告警仍由状态文字和告警色标识。
 
 ### 温度卡片顺序
 
