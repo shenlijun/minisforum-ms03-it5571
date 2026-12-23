@@ -46,7 +46,7 @@ jobs:
             apt-get update -o APT::Update::Error-Mode=any -qq
             headers=proxmox-default-headers
           fi
-          apt-get install -y --no-install-recommends dkms build-essential kmod "$headers" python3 lm-sensors xz-utils zstd
+          apt-get install -y --no-install-recommends dkms build-essential libelf-dev pahole kmod "$headers" python3 lm-sensors xz-utils zstd
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
