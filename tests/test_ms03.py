@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Test the DEB payload without loading a module or touching physical hardware."""
 from http.client import HTTPConnection
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -88,7 +89,7 @@ esac""")
         for unsafe in ("hwmon_pwm", ".write =", "ec_write(", "debugfs", "module_param(force"):
             self.assertNotIn(unsafe, src.read_text())
         self.assertIn('AUTOINSTALL="yes"', (src.parent / "dkms.conf").read_text())
-        for file in ("smart.py", "monitor.py", "dashboard.html"):
+        for file in ("smart.py", "monitor.py", "dashboard.html", "favicon.svg"):
             self.assertEqual((ROOT / "monitor" / file).read_bytes(),
                              (self.pkg / "usr/lib/minisforum-monitor" / file).read_bytes())
 
@@ -463,7 +464,7 @@ assert.deepEqual(info(),['—','—','—']);
 """
         subprocess.run(["node", "-"], input=script+checks, text=True, check=True, timeout=10)
 
-    def test_http(self):
+    def start_http(self):
         status = self.fs / "status.json"
         with patch.object(monitor, "lan_address", return_value="127.0.0.1"):
             http = monitor.server(0, status)
@@ -471,6 +472,10 @@ assert.deepEqual(info(),['—','—','—']);
         worker = threading.Thread(target=http.serve_forever, daemon=True)
         worker.start()
         self.addCleanup(http.shutdown)
+        return http, status
+
+    def test_http(self):
+        http, status = self.start_http()
         def request(method, path):
             conn = HTTPConnection(*http.server_address, timeout=3)
             conn.request(method, path)
@@ -485,3 +490,42 @@ assert.deepEqual(info(),['—','—','—']);
         self.assertEqual(request("POST", "/api/status")[0], 405)
         self.assertEqual(request("GET", "/../etc/passwd")[0], 404)
         self.assertFalse(http.verify_request(None, ("8.8.8.8", 1)))
+
+    def test_host_title(self):
+        http, _ = self.start_http()
+        app = monitor.Monitor(self.fs)
+        for name, expected in [("pve01", "pve01"), ("node2.lan", "node2.lan"),
+                               ("a&b<test>", "a&amp;b&lt;test&gt;")]:
+            with patch.object(monitor.socket, "gethostname", return_value=name):
+                self.assertEqual(app.snapshot()["host"], name)
+                conn = HTTPConnection(*http.server_address, timeout=3)
+                conn.request("GET", "/", headers={"Host": "192.168.1.25:9571"})
+                res = conn.getresponse()
+                page = res.read().decode()
+                conn.close()
+                self.assertEqual(res.status, 200)
+                self.assertIn(f"<title>{expected} · 硬件监控</title>", page)
+                self.assertIn("img-src 'self'", res.getheader("Content-Security-Policy"))
+                self.assertIn('rel="icon" type="image/x-icon" href="/favicon.ico"', page)
+                self.assertIn('<img class="logo" src="/favicon.svg"', page)
+
+    def test_dashboard_icons(self):
+        http, _ = self.start_http()
+        assets = self.pkg / "usr/lib/minisforum-monitor"
+        for file, mime in [("favicon.ico", "image/x-icon"), ("favicon.svg", "image/svg+xml")]:
+            expected = (assets / file).read_bytes()
+            if file.endswith(".ico"):
+                self.assertEqual(hashlib.sha256(expected).hexdigest(),
+                                 "1a3024229861d0ddeabd6b8c04585d05406345fef32cf73a16f416908acba720")
+            else:
+                self.assertIn(b'stroke="#00A6D6"', expected)
+            for method in ("GET", "HEAD"):
+                conn = HTTPConnection(*http.server_address, timeout=3)
+                conn.request(method, "/" + file)
+                res = conn.getresponse()
+                body = res.read()
+                conn.close()
+                self.assertEqual(res.status, 200)
+                self.assertEqual(res.getheader("Content-Type"), mime)
+                self.assertEqual(int(res.getheader("Content-Length")), len(expected))
+                self.assertEqual(body, expected if method == "GET" else b"")
