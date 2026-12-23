@@ -339,10 +339,17 @@ esac""")
             self.assertIsNone(d["pcie_path"])
             self.assertIsNone(d["pci_bdf"])
 
+    def test_temperature_grid(self):
+        html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
+        css = "".join(html.split("<style>")[1].split("</style>")[0].split())
+        self.assertIn("#temps{grid-template-columns:repeat(2,minmax(0,1fr))}", css)
+        self.assertIn("@media(min-width:791px){#temps{grid-template-columns:repeat(4,minmax(0,1fr))}"
+                      "#temps>.tile:nth-child(-n+2){grid-column:span2}", css)
+        self.assertIn("@media(max-width:355px){#temps>.tile:nth-child(n+3){grid-column:1/-1}}", css)
+
     @unittest.skipUnless(shutil.which("node"), "Node.js runs the dashboard check at release time")
     def test_dashboard(self):
         html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
-        self.assertIn("#temps{grid-template-columns:repeat(4,minmax(0,1fr))}", html)
         script = html.split("<script>")[1].split("</script>")[0].rsplit("refresh();", 1)[0]
         # Run the actual packaged render functions with an in-memory DOM.
         checks = """
