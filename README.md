@@ -22,7 +22,7 @@ cat /sys/class/dmi/id/{sys_vendor,product_name,board_name}
 在下载目录执行。校验文件用于核对完整性，安装只需要一个 DEB。APT 需要能访问已配置的软件源以补齐系统依赖。
 
 ```bash
-deb=minisforum-ms03-it5571_0.1.1-4_amd64.deb
+deb=minisforum-ms03-it5571_0.1.1-5_amd64.deb
 sha256sum -c "$deb.sha256" &&
 apt update &&
 apt install "./$deb"
@@ -70,7 +70,7 @@ journalctl -u minisforum-monitor.service -b -n 15 --no-pager
 
 ### 趋势曲线配色
 
-CPU 使用率、实时频率和内存占用分别用蓝色、金色和紫色。TACH1、TACH2、TACH3 分别用薄荷绿、粉色和黄绿色，某一路缺失时其他通道保持原色。ACPI 和 CPU 封装温度分别用青色和橙色。下方的 Core 按显示顺序循环使用六种颜色，方便区分相邻曲线。曲线颜色只用于区分指标，告警仍由状态文字和告警色标识。
+CPU 使用率、实时频率和内存占用分别用蓝色、金色和紫色。TACH1、TACH2、TACH3 的转速曲线统一用薄荷绿。首行的 `temp1 · acpitz` 和 `Package id 0 · coretemp` 温度曲线统一用橙色，所有 Core 温度曲线统一用粉色。通道缺失或核心编号不连续时，这三组曲线的颜色保持不变。告警仍由状态文字和告警色标识。
 
 ### 温度卡片顺序
 
