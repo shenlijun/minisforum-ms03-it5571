@@ -1,0 +1,36 @@
+[Unit]
+Description=Minisforum MS-03 read-only hardware dashboard
+Wants=minisforum-monitor-collector.service
+Wants=network-online.target
+After=minisforum-monitor-collector.service network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+EnvironmentFile=-/etc/default/minisforum-monitor
+ExecStart=/usr/bin/minisforum-monitor serve
+Restart=on-failure
+RestartSec=10s
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ReadOnlyPaths=/sys
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_NETLINK AF_UNIX
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=~@mount @reboot @swap @module @raw-io
+TasksMax=40
+MemoryMax=192M
+
+[Install]
+WantedBy=multi-user.target
