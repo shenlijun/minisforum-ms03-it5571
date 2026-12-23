@@ -24,8 +24,8 @@ SNAPSHOT = RUNTIME / "status.json"
 PAGE = Path(__file__).with_name("dashboard.html")
 INTERVAL = 5
 SMART_INTERVAL = 300
-EC = {"ms03_it5571"}
-CPU = {"coretemp", "cpu_thermal", "acpitz", "i915", "xe"}
+FAN_CHIP = "ms03_it5571"
+TEMP_CHIPS = {"coretemp", "cpu_thermal", "acpitz", "i915", "xe"}
 SENSOR = re.compile(r"(temp|fan)([0-9]+)_input")
 
 
@@ -34,15 +34,18 @@ def samples(root=SYS):
     rows = []
     for chip in sorted((root / "class/hwmon").glob("hwmon[0-9]*")):
         name = smart.read(chip / "name")
-        if name not in EC | CPU:
+        if name == FAN_CHIP:
+            # Never open temperature attributes, including on a legacy module.
+            pattern = "fan*_input"
+        elif name in TEMP_CHIPS:
+            pattern = "temp*_input"
+        else:
             continue
-        for entry in sorted(chip.glob("*_input")):
+        for entry in sorted(chip.glob(pattern)):
             match = SENSOR.fullmatch(entry.name)
             if not match:
                 continue
             kind, index = match.groups()
-            if kind == "fan" and name not in EC:
-                continue
             channel = kind + index
             label = smart.read(chip / (channel + "_label")) or channel
             try:
@@ -76,12 +79,9 @@ class Monitor:
             cache[s["id"]] = points
             s["trend"] = list(points)
         self.history = cache
-        ec = [s for s in sensors if s["chip"] in EC]
         warning = ""
-        if not ec:
-            warning = "未发现 IT5571 hwmon 设备，请检查 ms03_it5571 模块和内核日志。"
-        elif not any(s["kind"] == "temp" for s in ec):
-            warning = "IT5571 未提供温度通道，请检查 ACPI EC 与 ms03_ec_temps 参数。"
+        if not any(s["chip"] == FAN_CHIP for s in sensors):
+            warning = "未发现 IT5571 风扇转速通道，请检查 ms03_it5571 模块和内核日志。"
         if any(s["value"] is None for s in sensors):
             warning += " 部分通道暂时不可读。"
         return dict(**self.identity, **self.smart, time=int(time.time()),
