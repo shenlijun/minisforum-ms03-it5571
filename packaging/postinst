@@ -1,0 +1,74 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+case "$1" in
+    configure|abort-upgrade|abort-remove|abort-deconfigure) ;;
+    *) exit 0 ;;
+esac
+
+name=minisforum-ms03-it5571
+version=@VERSION@
+module=ms03_it5571
+unit=minisforum-monitor.service
+running=$(uname -r)
+headers=linux-headers-$running
+case "$running" in *-pve) headers=proxmox-headers-$running ;; esac
+
+if ! dkms status -m "$name" -v "$version" 2>/dev/null | grep -q "^$name/"; then
+    dkms add -m "$name" -v "$version"
+fi
+
+# Build first for the live kernel, then for installed upgrade kernels.
+ready=no
+built=no
+for dir in "/lib/modules/$running" /lib/modules/*; do
+    [ -f "$dir/build/Makefile" ] || continue
+    kernel=${dir##*/}
+    if [ "$kernel" = "$running" ] && [ "$ready" = yes ]; then continue; fi
+    if dkms install -m "$name" -v "$version" -k "$kernel"; then
+        built=yes
+        if [ "$kernel" = "$running" ]; then ready=yes; fi
+    else
+        echo "$name: DKMS failed for $kernel. Check the DKMS make.log." >&2
+        if [ "$kernel" = "$running" ]; then exit 1; fi
+    fi
+done
+if [ "$ready" = no ]; then
+    echo "$name: missing headers for $running. Run: apt install $headers" >&2
+    echo "Then run: dpkg-reconfigure $name, or boot the kernel built above." >&2
+fi
+[ "$built" = yes ] || exit 1
+
+if [ -d /run/systemd/system ]; then
+    if [ "$ready" = yes ]; then
+        # The old MS-03 DKMS package did not unload its read-only module.
+        if [ -e /sys/module/minisforum_it5571/parameters/ms03_ec_temps ]; then
+            modprobe -r minisforum_it5571 ||
+                echo "Old MS-03 module is busy. Reboot before using the new driver." >&2
+        fi
+        if ! modprobe -b "$module"; then
+            echo "$name: module not loaded. Check Secure Boot, occupied ports and journalctl -k." >&2
+        fi
+    fi
+    modprobe -b coretemp || echo "CPU temperature module unavailable." >&2
+    ms03-sensors || echo "Incomplete sensor detection. Run ms03-sensors again after resolving warnings." >&2
+    systemctl daemon-reload
+    if [ "$1" = configure ] && [ -z "${2:-}" ]; then
+        systemctl enable "$unit"
+        systemctl restart "$unit"
+    else
+        systemctl try-restart "$unit"
+    fi
+    if systemctl is-active --quiet "$unit"; then
+        pid=$(systemctl show -p MainPID --value "$unit")
+        addr=$(ss -H -ltnp 'sport = :9571' | awk -v pid="$pid" 'index($0,"pid=" pid ",") {print $4; exit}')
+        if [ -n "$addr" ]; then
+            echo "Check dashboard: http://$addr/"
+        else
+            echo "Check dashboard address: journalctl -u $unit -b -n 10 --no-pager"
+        fi
+    fi
+else
+    echo "No running systemd. Enable $unit when deploying to the host." >&2
+fi
+exit 0
