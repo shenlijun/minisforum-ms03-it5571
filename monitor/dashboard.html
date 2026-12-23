@@ -21,6 +21,13 @@ section{margin-top:27px}h2{font-size:17px;font-weight:600}h2 span{margin-left:9p
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:12px;margin-top:12px}
 @media(min-width:791px){#temps{grid-template-columns:repeat(4,minmax(0,1fr))}}
 #temps .empty{grid-column:1/-1}
+#resources{grid-template-columns:repeat(3,minmax(0,1fr))}
+#resources .reading{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:9px 0 5px}
+#resources .reading>div{white-space:nowrap}
+#resources svg{min-width:0}
+#resources .frequency svg{color:var(--teal)}
+#resources .memory svg{color:#b69afa}
+#resources .sub{overflow-wrap:anywhere}
 .tile.absent{background:transparent;border-style:dashed;color:var(--muted)}
 .tile,.disk{border:1px solid var(--line);border-radius:12px;background:var(--bg2);min-width:0}
 .tile{padding:15px 17px 12px;overflow:hidden}.tile b{font-size:30px;letter-spacing:-1px;font-weight:560}
@@ -44,6 +51,11 @@ footer{margin-top:28px;border-top:1px solid var(--line);padding-top:17px}
 .disk summary .cell:first-child{grid-column:1/3}.disk summary .cell:nth-child(2){grid-column:3/4}
 summary:after{grid-row:1;grid-column:4}.row.sub{width:100%}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.tile{padding:12px}.tile b{font-size:24px}.tile svg{width:100%;height:28px}.tile .row{gap:5px}}
 @media(max-width:355px){.grid{grid-template-columns:1fr}}
+@media(max-width:790px){#resources{grid-template-columns:1fr}
+#resources .tile{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);align-items:center;gap:4px 10px}
+#resources .reading{grid-column:2;grid-row:1/3;margin:0}
+#resources .sub{font-size:12px}}
+@media(max-width:390px){#resources .tile{display:block}#resources .reading{margin:3px 0}}
 </style>
 </head>
 <body>
@@ -58,11 +70,12 @@ summary:after{grid-row:1;grid-column:4}.row.sub{width:100%}.grid{grid-template-c
 <div class="row sub"><span id="live" role="status">正在连接</span><span id="stamp"></span>　只读监视</div>
 </header>
 <p id="warning" role="alert"></p>
+<section><div class="row"><h2>系统资源</h2><small>宿主机 · 近 10 分钟</small></div><div class="grid" id="resources"></div></section>
 <section><div class="row"><h2>风扇转速<span id="fanCount"></span></h2><small>BIOS 自动调速 · 近 10 分钟</small></div><div class="grid" id="fans"></div></section>
 <section><div class="row"><h2>温度传感器<span id="tempCount"></span></h2><small>系统与 CPU 温度 · 近 10 分钟</small></div><div class="grid" id="temps"></div></section>
 <section><div class="row"><h2>硬盘健康<span id="diskCount"></span></h2><small id="smartTime">SMART · 等待采集</small></div>
 <p id="diskNote"></p><div id="drives"></div></section>
-<footer><span>MS-03 / PTWSA · IT5571 只读采集</span><span>风扇与温度每 5 秒更新 · SMART 每 5 分钟更新</span></footer>
+<footer><span>MS-03 / PTWSA · IT5571 只读采集</span><span>系统资源、风扇与温度每 5 秒更新 · SMART 每 5 分钟更新</span></footer>
 </main>
 <script>
 "use strict";
@@ -82,6 +95,33 @@ function trend(parent,history){
     d+=(move?'M':'L')+(i*140/(history.length-1)).toFixed(2)+' '+(spread?37-32*(v-lo)/spread:21).toFixed(2)+' ';move=false});
   line.setAttribute('d',d);line.setAttribute('stroke','currentColor');line.setAttribute('fill','none');line.setAttribute('stroke-width','2');
   svg.append(line);parent.append(svg);
+}
+function resources({cpu={},frequency={},memory={}}={}){
+  const box=by('resources');
+  box.replaceChildren();
+  function metric(key,title,value,unit,detail,history){
+    const card=add(box,'div','tile '+key);
+    add(card,'div','label',title);
+    const row=add(card,'div','reading'),num=add(row,'div');
+    add(num,'b',value==null?'unknown':'',value??'—');
+    if(value!=null)add(num,'span','unit',unit);
+    trend(row,history||[]);
+    add(card,'div','sub',detail);
+  }
+  const percent=v=>Number.isFinite(v)?v.toFixed(1):null;
+  const ghz=v=>Number.isFinite(v)?(v/1000).toFixed(2):null;
+  const gib=v=>(v/2**30).toFixed(2);
+  const unavailable='暂无数据';
+  metric('cpu','CPU 使用率',percent(cpu.percent),'%',
+         cpu.warming_up?'等待下一次采样':cpu.percent==null?unavailable:
+         (cpu.logical_cpus?cpu.logical_cpus+' 个逻辑 CPU · ':'')+'近 5 秒',cpu.trend);
+  metric('frequency','CPU 实时频率',ghz(frequency.avg_mhz),'GHz',
+         frequency.avg_mhz==null?unavailable:
+         '平均值 · 范围 '+ghz(frequency.min_mhz)+'–'+ghz(frequency.max_mhz)+' GHz',
+         frequency.trend?.map(v=>v==null?null:v/1000));
+  metric('memory','内存占用',percent(memory.percent),'%',
+         memory.percent==null?unavailable:'已用 '+gib(memory.used_bytes)+' / '+gib(memory.total_bytes)+' GiB',
+         memory.trend);
 }
 function temperatureSlots(nodes){
   if(!nodes.length)return [];
@@ -156,7 +196,7 @@ async function refresh(){
     by('live').textContent=stale?'数据已过期':'监视中';by('live').className=stale?'bad':'';
     by('stamp').textContent=clock(d.time);
     by('warning').textContent=stale?'采集服务未及时更新，以下是上次数据。':d.warning;
-    sensors(d.sensors,'fan');sensors(d.sensors,'temp');disks(d);
+    resources(d.resources);sensors(d.sensors,'fan');sensors(d.sensors,'temp');disks(d);
   }catch{by('live').textContent='连接中断';by('live').className='bad';by('warning').textContent='当前无法读取采集结果，已显示的数值可能已过期。'}
   finally{setTimeout(refresh,5000)}
 }
