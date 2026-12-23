@@ -1,0 +1,34 @@
+[Unit]
+Description=Minisforum MS-03 sensor and SMART collector
+PartOf=minisforum-monitor.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/minisforum-monitor collect
+Restart=on-failure
+RestartSec=5s
+RuntimeDirectory=minisforum-monitor
+RuntimeDirectoryMode=0755
+UMask=0022
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ReadOnlyPaths=/sys
+ReadWritePaths=/run/minisforum-monitor
+# SATA/SCSI and NVMe SMART ioctls require privileges. The HTTP process has none.
+CapabilityBoundingSet=CAP_SYS_RAWIO CAP_SYS_ADMIN
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=~@mount @reboot @swap @module
+TasksMax=16
+MemoryMax=192M
