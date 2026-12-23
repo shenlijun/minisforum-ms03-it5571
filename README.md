@@ -1,0 +1,95 @@
+# Minisforum MS-03 · IT5571
+
+[下载最新版 DEB 和校验文件](https://github.com/shenlijun/minisforum-ms03-it5571/releases/latest) · [构建与测试](https://github.com/shenlijun/minisforum-ms03-it5571/actions)
+
+一个 amd64 DEB 安装 MS-03 专用 DKMS 驱动、lm-sensors 检测工具、采集服务和中文 Web 面板。支持 Proxmox VE 和 Debian 宿主机。风扇由 BIOS 调速，驱动没有 PWM、强制匹配或调试寄存器接口。
+
+> **硬件验证状态**　IT5571 的读数及通道位置仍需在实机上核对。TACH1–3 是候选转速通道，EC 温度按地址标记。请勿据此推断某个风扇或温度一定属于 CPU、内存或硬盘。
+
+## 安装
+
+在 MS-03 **宿主机** 的 root 终端操作。先用以下命令核对三行 DMI 值。驱动和安装脚本都要求厂商、产品和主板精确匹配。
+
+```bash
+cat /sys/class/dmi/id/{sys_vendor,product_name,board_name}
+# Micro Computer (HK) Tech Limited
+# MS-03
+# PTWSA
+```
+
+**从旧版迁移**　APT 会提示移除独立的 `minisforum-it5571-dkms`、`minisforum-n5-it5571-dkms` 或 `minisforum-monitor`。请核实移除列表，备份自定义的 `/etc/default/minisforum-monitor`。新包沿用监控服务名和配置路径，内核模块改名为 `ms03_it5571`。如有手工安装的旧驱动或第三方风扇控制程序，请先按其文档退出并确认 BIOS 已接管。安装包只尝试卸载带有 MS-03 参数的旧 `minisforum_it5571` 模块。
+
+在下载目录执行。校验文件用于核对完整性，安装只需要一个 DEB。APT 需要能访问已配置的软件源以补齐系统依赖。
+
+```bash
+deb=minisforum-ms03-it5571_0.1.0-1_amd64.deb
+sha256sum -c "$deb.sha256" &&
+apt update &&
+apt install "./$deb"
+```
+
+若宿主机运行旧内核、非默认内核或刚更新内核还没重启，可把最后一条安装命令替换为以下对应命令，同时明确指定正在运行的内核头文件。
+
+```bash
+# Proxmox VE
+apt install "proxmox-headers-$(uname -r)" "./$deb"
+
+# Debian
+apt install "linux-headers-$(uname -r)" "./$deb"
+```
+
+APT 安装 DKMS、编译工具、默认内核头文件、lm-sensors、smartmontools、Python 3 和 iproute2 等依赖。安装程序为具备头文件的内核编译驱动，尝试加载当前内核模块和 coretemp，执行传感器检测，然后在首次安装时启用并启动监控。后续内核安装由 DKMS 自动重建，启动时按 DMI 别名加载。升级时尊重已停止的 Web 服务。
+
+## 查看监控
+
+在可信管理网络中访问 **`http://宿主机内网IPv4:9571/`**。以下命令可查看实际监听地址和后台状态。
+
+```bash
+ss -ltn 'sport = :9571'
+systemctl status minisforum-monitor.service minisforum-monitor-collector.service --no-pager
+journalctl -u minisforum-monitor.service -b -n 15 --no-pager
+```
+
+默认 `LAN_IP=auto`，优先选择最低 metric 默认路由上的唯一私有 IPv4。多网卡无法自动选择时，在 `/etc/default/minisforum-monitor` 设置 `LAN_IP=192.168.68.20`（替换成本机管理地址），然后执行 `systemctl restart minisforum-monitor.service`。不会回退到监听所有网卡。
+
+网页和 `GET /api/status` 提供只读数据。HTTP 无密码、无 TLS，仅绑定一个 RFC 1918 地址，允许私网和本机回环来源。请用防火墙限制到可信管理网段，避免公网转发。Web 进程使用动态用户，无设备访问权限。独立采集服务在本地读取硬件，快照仅保存在 /run。
+
+| 监测内容 | 读取方式 |
+| --- | --- |
+| 风扇转速 | PMC2 端口 0x68 和 0x6c，仅发送读转速命令。高低字节交叉校验，0 RPM 与读取失败分开显示。 |
+| 温度 | Linux ACPI EC 读取 0x09、0x04、0x05、0x06。主 EC 端口由 ACPI 管理。另显示可用的 coretemp 等温度。 |
+| 变化趋势 | 每 5 秒采样，保留最近 120 个点。重启采集服务后重新积累。 |
+| 硬盘健康 | 约每 5 分钟读取直连 ATA、NVMe、SCSI 设备的 SMART 信息。展示温度、通电时间、寿命和错误计数，不发起自检。 |
+
+## 传感器检测与排错
+
+```bash
+ms03-sensors
+sensors
+dkms status -m minisforum-ms03-it5571
+modinfo -F version ms03_it5571
+journalctl -k -b | grep -Ei 'ms03_it5571|PMC2|module verification'
+```
+
+- `ms03-sensors` 自动调用 `sensors -u` 枚举已注册传感器，再逐一读取 IT5571 的 hwmon 输入。输出可读通道数，退出码 1 表示未发现设备，2 表示没有可读转速，3 表示 lm-sensors 未列出芯片。缺失的 EC 温度会单独告警。安装期间不运行 [sensors-detect 的全总线探测](https://manpages.debian.org/trixie/lm-sensors/sensors-detect.8.en.html)。
+- 若缺少当前内核头文件，按上文补齐后执行 `dpkg-reconfigure minisforum-ms03-it5571`。如果包尚未配置成功，用 `dpkg --configure minisforum-ms03-it5571`。启用 Secure Boot 的机器可能还需按发行版说明完成 DKMS 签名密钥登记。
+- 若提示 PMC2 被占用，请检查旧模块或其他硬件工具。旧模块仍在使用时，保存工作并在维护窗口重启。不要强制占用端口或关闭 ACPI。
+- ACPI EC 不可用时只有转速通道。需要主动关闭 EC 温度时，在 `/etc/modprobe.d/ms03-it5571.conf` 写入 `options ms03_it5571 ms03_ec_temps=0`，下次加载模块时生效。
+- 没有发现 IT5571 时面板仍可显示系统提供的 CPU 温度和磁盘数据。用 `minisforum-monitor status` 查看最近快照。网页能打开不能证明驱动已成功读取硬件。
+
+## 从源码构建与移除
+
+```bash
+bash build.sh
+python3 -B -m unittest discover -s tests -v
+(cd dist && sha256sum -c *.sha256)
+```
+
+构建需要 Bash、GNU coreutils 和 Debian 的 dpkg 工具，无需 root。测试在临时目录模拟 DMI、hwmon、网络和维护脚本，不访问真实 EC。GitHub Actions 另用实际内核头文件验证 DKMS。移除时执行 `apt remove minisforum-ms03-it5571`，如需同时清除包管理的配置，使用 `apt purge minisforum-ms03-it5571`。
+
+## 来源与许可
+
+GPL-2.0-only，详见 [LICENSE](LICENSE)。本社区项目与设备厂商无隶属关系。
+
+- [MS-03 驱动分支 7977614](https://github.com/shenlijun/minisforum-it5571-fan-proxmox/tree/7977614) 继承 [ltdstudio](https://github.com/ltdstudio/minisforum-n5-it5571) 和 [SirRenix](https://github.com/SirRenix/minisforum-n5pro-fan-proxmox) 的工作。此处仅保留 PTWSA 只读路径。
+- [监控分支 b6f7290](https://github.com/shenlijun/minisforum-it5571-monitor/tree/b6f7290) 来自 [SirRenix/n5-fangov](https://github.com/SirRenix/n5-fangov)，沿用局域网面板与 SMART 采集设计。
