@@ -4,6 +4,8 @@
 
 一个 amd64 DEB 安装 MS-03 专用 DKMS 驱动、lm-sensors 检测工具、采集服务和中文 Web 面板。支持 Proxmox VE 和 Debian 宿主机。风扇由 BIOS 调速，驱动没有 PWM、强制匹配或调试寄存器接口。
 
+![image](https://github.com/shenlijun/minisforum-ms03-it5571/blob/main/screenshot.png)
+
 > **硬件验证状态**　IT5571 的读数及通道位置仍需在实机上核对。驱动只读取 TACH1–3 三路候选风扇转速，风扇与物理部件的对应关系尚未核实。
 
 ## 安装
