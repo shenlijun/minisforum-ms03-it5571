@@ -59,7 +59,7 @@ summary:after{grid-row:1;grid-column:4}.row.sub{width:100%}.grid{grid-template-c
 </header>
 <p id="warning" role="alert"></p>
 <section><div class="row"><h2>风扇转速<span id="fanCount"></span></h2><small>BIOS 自动调速 · 近 10 分钟</small></div><div class="grid" id="fans"></div></section>
-<section><div class="row"><h2>温度传感器<span id="tempCount"></span></h2><small>EC 编号对应寄存器，部件位置待核实</small></div><div class="grid" id="temps"></div></section>
+<section><div class="row"><h2>温度传感器<span id="tempCount"></span></h2><small>系统与 CPU 温度 · 近 10 分钟</small></div><div class="grid" id="temps"></div></section>
 <section><div class="row"><h2>硬盘健康<span id="diskCount"></span></h2><small id="smartTime">SMART · 等待采集</small></div>
 <p id="diskNote"></p><div id="drives"></div></section>
 <footer><span>MS-03 / PTWSA · IT5571 只读采集</span><span>风扇与温度每 5 秒更新 · SMART 每 5 分钟更新</span></footer>
@@ -91,10 +91,7 @@ function temperatureSlots(nodes){
     if(i<0)return {chip,channel,label,absent:true,value:null};
     return rest.splice(i,1)[0];
   }
-  const slots=['0x09','0x04','0x05','0x06'].map((reg,i)=>{
-    const channel='temp'+(i+1);
-    return take('ms03_it5571',channel,'EC '+reg,s=>s.channel===channel);
-  });
+  const slots=[];
   slots.push(take('acpitz','temp1','temp1',s=>s.channel==='temp1'));
   slots.push(take('coretemp','','Package id 0',s=>/^Package\s+id\s+0$/i.test(s.label)));
   // Physical core IDs can have gaps and need not match hwmon channel numbers.
@@ -107,7 +104,9 @@ function temperatureSlots(nodes){
   return slots.concat(rest);
 }
 function sensors(data,kind){
-  const fan=kind==='fan',nodes=data.filter(s=>s.kind===kind),box=by(kind+'s');
+  const fan=kind==='fan',box=by(kind+'s');
+  // Older collector snapshots may still contain removed IT5571 temperatures.
+  const nodes=data.filter(s=>s.kind===kind&&(fan||s.chip!=='ms03_it5571'));
   by(kind+'Count').textContent=nodes.length;box.replaceChildren();
   if(!nodes.length)add(box,'p','empty',fan?'未发现风扇转速通道，请检查 hwmon 驱动。':'没有可读取的温度传感器。');
   for(const s of fan?nodes:temperatureSlots(nodes)){
