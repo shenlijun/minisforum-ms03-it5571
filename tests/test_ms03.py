@@ -4,6 +4,7 @@ from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -347,6 +348,23 @@ esac""")
                       "#temps>.tile:nth-child(-n+2){grid-column:span2}", css)
         self.assertIn("@media(max-width:355px){#temps>.tile:nth-child(n+3){grid-column:1/-1}}", css)
 
+    def test_trend_contrast(self):
+        html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
+        background = re.search(r"--bg2:(#[0-9a-f]{6})", html)[1]
+        palette = re.search(r"const ink=\{([^}]+)\}", html)[1]
+        colors = re.findall(r"#[0-9a-f]{6}", palette)
+        self.assertEqual(len(set(colors)), 8)
+
+        def luminance(color):
+            def linear(v):
+                return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+            r, g, b = (linear(v / 255) for v in bytes.fromhex(color[1:]))
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+        for color in colors:
+            contrast = (luminance(color) + 0.05) / (luminance(background) + 0.05)
+            self.assertGreaterEqual(contrast, 4.5, color)
+
     @unittest.skipUnless(shutil.which("node"), "Node.js runs the dashboard check at release time")
     def test_dashboard(self):
         html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
@@ -379,10 +397,31 @@ assert.match(cards()[0].children[2].textContent,/16 个逻辑 CPU/);
 assert.match(cards()[1].children[2].textContent,/0.80–5.10 GHz/);
 assert.equal(cards()[2].children[2].textContent,'已用 2.00 / 8.00 GiB');
 assert.match(cards()[0].children[1].children[1].children[0].d,/^M[^L]+M/);
+const stroke=row=>row.children[1].children[0].stroke;
+const resourceStrokes=cards().map(card=>stroke(card.children[1]));
+const sensorStrokes=id=>by(id).children.map(card=>stroke(card.children[2]));
+const fan=n=>({kind:'fan',chip:'ms03_it5571',channel:'fan'+n,label:'TACH'+n,
+               value:1300,trend:[1320,1300]});
+sensors([fan(1),fan(2),fan(3)],'fan');
+const fans=sensorStrokes('fans');
+sensors([fan(3),fan(1)],'fan');
+assert.deepEqual(sensorStrokes('fans'),[fans[2],fans[0]]);
 const temp=(chip,n,label)=>({kind:'temp',chip,channel:'temp'+n,label,value:51});
 const ec=n=>temp('ms03_it5571',n,'EC '+n);
 const core=(id,n)=>temp('coretemp',n,'Core '+id);
 const acpi=temp('acpitz',1,'temp1'),pkg=temp('coretemp',1,'Package id 0');
+const probes=[acpi,pkg,...Array.from({length:18},(_,i)=>core(i*2,i+2))]
+             .map(s=>({...s,trend:[50,51]}));
+sensors(probes,'temp');
+const [board,pack,...cores]=sensorStrokes('temps');
+const series=[...resourceStrokes,...fans,board,pack];
+assert.equal(new Set(series).size,8);
+assert.ok([...series,...cores].every(c=>Object.values(ink).includes(c)));
+for(const step of [1,2,4]){
+  for(let i=step;i<cores.length;i++)assert.notEqual(cores[i],cores[i-step]);
+}
+sensors(probes.reverse(),'temp');
+assert.deepEqual(sensorStrokes('temps'),[board,pack,...cores]);
 const inputs=[core(12,2),ec(3),core(2,13),pkg,ec(1),temp('xe',1,'GPU'),
               ec(4),core(0,4),acpi,core(10,3),ec(2),core(1,9)];
 const labels=()=>by('temps').children.map(e=>e.children[0].children[0].textContent);
