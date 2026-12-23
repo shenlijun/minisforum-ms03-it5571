@@ -9,7 +9,7 @@
 <title>Minisforum MS-03 · 硬件监控</title>
 <style>
 :root{--bg:#0f1115;--bg2:#161a21;--bg3:#1d222b;--line:#262c37;--fg:#e6e9ef;--muted:#a3abb8;
---ok:#3ddc84;--warn:#efb648;--crit:#f87171;--blue:#5aa9ff;--teal:#55d6cb;
+--ok:#3ddc84;--warn:#efb648;--crit:#f87171;--blue:#5aa9ff;
 font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif;color:var(--fg);background:var(--bg);font-variant-numeric:tabular-nums}
 *{box-sizing:border-box}body,h1,h2,p{margin:0}main{max-width:1250px;margin:auto;padding:0 30px 36px}
 header,.row,footer{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
@@ -34,13 +34,11 @@ section{margin-top:27px}h2{font-size:17px;font-weight:600}h2 span{margin-left:9p
 #resources .reading{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:9px 0 5px}
 #resources .reading>div{white-space:nowrap}
 #resources svg{min-width:0}
-#resources .frequency svg{color:var(--teal)}
-#resources .memory svg{color:#b69afa}
 #resources .sub{overflow-wrap:anywhere}
 .tile.absent{background:transparent;border-style:dashed;color:var(--muted)}
 .tile,.disk{border:1px solid var(--line);border-radius:12px;background:var(--bg2);min-width:0}
 .tile{padding:15px 17px 12px;overflow:hidden}.tile b{font-size:30px;letter-spacing:-1px;font-weight:560}
-.tile svg{height:42px;width:42%;overflow:visible;color:var(--blue)}#temps svg{color:var(--teal)}
+.tile svg{height:42px;width:42%;overflow:visible}
 .tile .row:last-of-type{margin-top:10px}.label{overflow-wrap:anywhere;font-weight:530}
 .tile small{font:12px ui-monospace,monospace}.unit{color:var(--muted);font-size:13px;margin-left:6px}
 .empty,#diskNote,#warning{padding:13px 0;color:var(--muted);font-size:14px}
@@ -92,7 +90,19 @@ const by=id=>document.getElementById(id);
 const add=(p,tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;p.append(e);return e};
 const number=(v,suffix='')=>v==null?'—':v.toLocaleString('zh-CN')+suffix;
 const clock=t=>t?new Date(t*1000).toLocaleTimeString('zh-CN',{hour12:false}):'—';
-function trend(parent,history){
+// Series colors identify metrics. Status and warning colors stay independent.
+const ink={blue:'#60b4ff',gold:'#ffcf70',violet:'#be9aff',mint:'#4edbb6',
+           pink:'#f69fcd',lime:'#b7df73',cyan:'#65dafa',peach:'#ffa16d'};
+const resourceColors={cpu:ink.blue,frequency:ink.gold,memory:ink.violet};
+const fanColors={fan1:ink.mint,fan2:ink.pink,fan3:ink.lime};
+// Six colors keep adjacent rows distinct in both the four- and two-column grids.
+const coreColors=[ink.pink,ink.lime,ink.violet,ink.mint,ink.gold,ink.blue];
+function temperatureColor(slot){
+  if(slot===0)return ink.cyan;
+  if(slot===1)return ink.peach;
+  return coreColors[(slot-2)%coreColors.length];
+}
+function trend(parent,history,color){
   const ns='http://www.w3.org/2000/svg', vals=history.filter(Number.isFinite);
   if(vals.length<2)return;
   const svg=document.createElementNS(ns,'svg'),line=document.createElementNS(ns,'path');
@@ -102,7 +112,8 @@ function trend(parent,history){
   let d='',move=true;
   history.forEach((v,i)=>{if(!Number.isFinite(v)){move=true;return}
     d+=(move?'M':'L')+(i*140/(history.length-1)).toFixed(2)+' '+(spread?37-32*(v-lo)/spread:21).toFixed(2)+' ';move=false});
-  line.setAttribute('d',d);line.setAttribute('stroke','currentColor');line.setAttribute('fill','none');line.setAttribute('stroke-width','2');
+  line.setAttribute('d',d);line.setAttribute('stroke',color);line.setAttribute('fill','none');
+  line.setAttribute('stroke-width','2');line.setAttribute('vector-effect','non-scaling-stroke');
   svg.append(line);parent.append(svg);
 }
 function resources({cpu={},frequency={},memory={}}={}){
@@ -114,7 +125,7 @@ function resources({cpu={},frequency={},memory={}}={}){
     const row=add(card,'div','reading'),num=add(row,'div');
     add(num,'b',value==null?'unknown':'',value??'—');
     if(value!=null)add(num,'span','unit',unit);
-    trend(row,history||[]);
+    trend(row,history||[],resourceColors[key]);
     add(card,'div','sub',detail);
   }
   const percent=v=>Number.isFinite(v)?v.toFixed(1):null;
@@ -158,14 +169,16 @@ function sensors(data,kind){
   const nodes=data.filter(s=>s.kind===kind&&(fan||s.chip!=='ms03_it5571'));
   by(kind+'Count').textContent=nodes.length;box.replaceChildren();
   if(!nodes.length)add(box,'p','empty',fan?'未发现风扇转速通道，请检查 hwmon 驱动。':'没有可读取的温度传感器。');
-  for(const s of fan?nodes:temperatureSlots(nodes)){
+  const slots=fan?nodes:temperatureSlots(nodes);
+  for(const [index,s] of slots.entries()){
     const card=add(box,'div',s.absent?'tile absent':'tile'),head=add(card,'div','row');
     add(head,'div','label',s.label);
     if(s.channel&&s.channel!==s.label)add(head,'small','',s.channel);
     add(card,'small','',s.chip);
     const row=add(card,'div','row'),num=add(row,'div');
     add(num,'b',s.value==null&&!s.absent?'warn':'',number(s.value));
-    add(num,'span','unit',s.absent?'未检测到':s.value==null?'读取失败':fan?'RPM':'°C');trend(row,s.trend||[]);
+    add(num,'span','unit',s.absent?'未检测到':s.value==null?'读取失败':fan?'RPM':'°C');
+    trend(row,s.trend||[],fan?(fanColors[s.channel]||ink.blue):temperatureColor(index));
   }
 }
 const states={ok:'正常',warn:'注意',crit:'故障',idle:'休眠',unknown:'未知',error:'读取失败'};
