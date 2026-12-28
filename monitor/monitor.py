@@ -64,6 +64,15 @@ def samples(root=SYS):
     return rows
 
 
+def cpu_model(proc):
+    """Read the first nonempty x86 model name, once per collector start."""
+    for line in smart.read(proc / "cpuinfo").splitlines():
+        key, _, value = line.partition(":")
+        if key.strip() == "model name" and value.strip():
+            return " ".join(value.split())
+    return ""
+
+
 def cpu_sample(proc):
     """Return aggregate counters and the IDs of currently online CPUs."""
     lines = smart.read(proc / "stat").splitlines()
@@ -146,7 +155,8 @@ class Monitor:
         self.history = {}
         self.smart = dict(smart_at=0, disks=[], smart_error="")
         self.identity = dict(product=smart.read(root / "class/dmi/id/product_name"),
-                             board=smart.read(root / "class/dmi/id/board_name"))
+                             board=smart.read(root / "class/dmi/id/board_name"),
+                             cpu_model=cpu_model(self.proc))
 
     def resources(self):
         ticks, ids = cpu_sample(self.proc)
@@ -221,6 +231,13 @@ def collector():
             time.sleep(max(0, INTERVAL - (time.monotonic() - start)))
 
 
+def local_day_ms():
+    """Milliseconds since midnight on the server's local wall clock."""
+    ms = time.time_ns() // 1_000_000
+    local = time.localtime(ms // 1000)
+    return ((local.tm_hour * 60 + local.tm_min) * 60 + local.tm_sec) * 1000 + ms % 1000
+
+
 class ReadOnly(BaseHTTPRequestHandler):
     server_version = "MinisforumMonitor/1"
     sys_version = ""
@@ -236,7 +253,8 @@ class ReadOnly(BaseHTTPRequestHandler):
         if self.path == "/":
             # Resolve the system name even before the first collector snapshot.
             host = html.escape(socket.gethostname()).encode("utf-8", "replace")
-            body = self.server.page.replace(b"{{hostname}}", host, 1)
+            body = self.server.page.replace(b"{{local_ms}}", str(local_day_ms()).encode(), 1)
+            body = body.replace(b"{{hostname}}", host, 1)
             mime = "text/html; charset=utf-8"
         elif self.path in self.server.icons:
             body, mime = self.server.icons[self.path]
@@ -254,6 +272,9 @@ class ReadOnly(BaseHTTPRequestHandler):
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if self.path == "/api/status":
+            # Use request time, even when the sensor snapshot is stale.
+            self.send_header("X-MS03-Local-Ms", str(local_day_ms()))
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; "
                          "script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
