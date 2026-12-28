@@ -341,6 +341,12 @@ esac""")
             self.assertIsNone(d["pcie_path"])
             self.assertIsNone(d["pci_bdf"])
 
+    def test_fan_grid(self):
+        html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
+        css = "".join(html.split("<style>")[1].split("</style>")[0].split())
+        self.assertIn("#fans,#temps{grid-template-columns:repeat(2,minmax(0,1fr))}", css)
+        self.assertIn("#fans.tile:only-child,#fans.empty{grid-column:1/-1}", css)
+
     def test_temperature_grid(self):
         html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
         css = "".join(html.split("<style>")[1].split("</style>")[0].split())
@@ -405,9 +411,24 @@ const fan=n=>({kind:'fan',chip:'ms03_it5571',channel:'fan'+n,label:'PTWSA TACH'+
                value:1300,trend:[1320,1300]});
 sensors([fan(1),fan(2),fan(3)],'fan');
 const fans=sensorStrokes('fans');
-assert.deepEqual(fans,[ink.mint,ink.mint,ink.mint]);
-sensors([fan(3),fan(1)],'fan');
-assert.deepEqual(sensorStrokes('fans'),[fans[2],fans[0]]);
+assert.deepEqual(fans,[ink.mint,ink.mint]);
+assert.equal(by('fanCount').textContent,2);
+const fanLabels=()=>by('fans').children.map(c=>c.children[0].children[0].textContent);
+const rpm=()=>by('fans').children.map(c=>c.children[2].children[0].children[0].textContent);
+assert.deepEqual(fanLabels(),['CPU风扇','SSD风扇']);
+const rev=[{...fan(3),value:2510},{...fan(2),value:1750},{...fan(1),label:'fan1',value:2103}];
+sensors(rev,'fan');
+assert.deepEqual(fanLabels(),['CPU风扇','SSD风扇']);
+assert.deepEqual(rpm(),[number(2103),number(2510)]);
+assert.deepEqual(sensorStrokes('fans'),fans);
+assert.equal(rev[0].label,'PTWSA TACH3');
+sensors([fan(2)],'fan');
+assert.equal(by('fanCount').textContent,0);
+assert.equal(by('fans').children[0].className,'empty');
+sensors([{...fan(3),value:null}],'fan');
+assert.deepEqual(fanLabels(),['SSD风扇']);
+assert.deepEqual(rpm(),['—']);
+assert.equal(by('fans').children[0].children[2].children[0].children[1].textContent,'读取失败');
 const temp=(chip,n,label)=>({kind:'temp',chip,channel:'temp'+n,label,value:51});
 const ec=n=>temp('ms03_it5571',n,'EC '+n);
 const core=(id,n)=>temp('coretemp',n,'Core '+id);
@@ -449,6 +470,7 @@ assert.equal(by('tempCount').textContent,0);
 assert.equal(by('temps').children[0].className,'empty');
 sensors([{kind:'fan',chip:'ms03_it5571',channel:'fan1',label:'TACH1',value:0}],'fan');
 assert.equal(by('fanCount').textContent,1);
+assert.deepEqual(rpm(),['0']);
 const disk={device:'/dev/nvme1',kind:'NVMe',notes:[],metrics:{},serial:'<SN>',
             pci_bdf:'0000:04:00.0',pcie_path:'/sys/devices/pci0000:00/0000:04:00.0'};
 const render=t=>disks({smart_at:t,disks:[disk]});
