@@ -20,7 +20,15 @@ header{padding:23px 0;border-bottom:1px solid var(--line)}h1{font-size:19px;font
 #live:before{content:"";display:inline-block;width:8px;height:8px;background:currentColor;border-radius:50%;margin-right:7px}
 section{margin-top:27px}h2{font-size:17px;font-weight:600}h2 span{margin-left:9px;font:13px ui-monospace,monospace;color:var(--muted)}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:12px;margin-top:12px}
-#temps{grid-template-columns:repeat(2,minmax(0,1fr))}
+#fans,#temps{grid-template-columns:repeat(2,minmax(0,1fr))}
+#fans .tile:only-child,#fans .empty{grid-column:1/-1}
+@media(min-width:791px){#fans .tile svg{flex:1;min-width:0;max-width:66%}}
+@media(max-width:390px){
+  #fans .tile{padding:10px}
+  #fans .tile b{font-size:21px}
+  #fans .unit{font-size:12px;margin-left:4px}
+  #fans .tile small{font-size:11px}
+}
 #temps .empty{grid-column:1/-1}
 /* temperatureSlots reserves the first row for ACPI and the CPU package. */
 #temps>.tile:nth-child(-n+2){display:flex;flex-direction:column}
@@ -161,12 +169,21 @@ function temperatureSlots(nodes){
             a.channel.localeCompare(b.channel,'en',{numeric:true}));
   return slots.concat(rest);
 }
+function dashboardFans(data){
+  // Match hwmon channels even when a label is missing or the input order changes.
+  const fans=[];
+  for(const [channel,label] of [['fan1','CPU风扇'],['fan3','SSD风扇']]){
+    const source=data.find(s=>s.kind==='fan'&&s.chip==='ms03_it5571'&&s.channel===channel);
+    if(source)fans.push({...source,label});
+  }
+  return fans;
+}
 function sensors(data,kind){
   const fan=kind==='fan',box=by(kind+'s');
   // Older collector snapshots may still contain removed IT5571 temperatures.
-  const nodes=data.filter(s=>s.kind===kind&&(fan||s.chip!=='ms03_it5571'));
+  const nodes=fan?dashboardFans(data):data.filter(s=>s.kind===kind&&s.chip!=='ms03_it5571');
   by(kind+'Count').textContent=nodes.length;box.replaceChildren();
-  if(!nodes.length)add(box,'p','empty',fan?'未发现风扇转速通道，请检查 hwmon 驱动。':'没有可读取的温度传感器。');
+  if(!nodes.length)add(box,'p','empty',fan?'未发现 CPU 或 SSD 风扇转速通道，请检查 hwmon 驱动。':'没有可读取的温度传感器。');
   const slots=fan?nodes:temperatureSlots(nodes);
   for(const [index,s] of slots.entries()){
     const card=add(box,'div',s.absent?'tile absent':'tile'),head=add(card,'div','row');
