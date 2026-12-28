@@ -1,55 +1,79 @@
 <!doctype html>
 <!-- SPDX-License-Identifier: GPL-2.0-only
      Palette adapted from SirRenix/n5-fangov 0.7.0, internal/web/static. -->
-<html lang="zh-CN">
+<html lang="zh-CN" data-local-ms="{{local_ms}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="dark light">
 <title>{{hostname}} · 硬件监控</title>
 <link rel="icon" type="image/x-icon" href="/favicon.ico">
 <style>
 :root{--bg:#0f1115;--bg2:#161a21;--bg3:#1d222b;--line:#262c37;--fg:#e6e9ef;--muted:#a3abb8;
 --ok:#3ddc84;--warn:#efb648;--crit:#f87171;
+color-scheme:dark;--chart-height:72px;--value-height:56px;--value-gap:10px;
+--blue:#60b4ff;--gold:#ffcf70;--violet:#be9aff;--mint:#4edbb6;--pink:#f69fcd;--lime:#b7df73;--peach:#ffa16d;
+--plot-tint:10%;
+--guide:rgba(230,233,239,.35);--tip:#0c1017;--tip-border:#424c5e;--shadow:#0006;
 font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif;color:var(--fg);background:var(--bg);font-variant-numeric:tabular-nums}
+:root[data-theme="light"]{color-scheme:light;
+  --bg:#f2f5f8;--bg2:#ffffff;--bg3:#eaf0f6;--line:#dae2ea;--fg:#1c2838;--muted:#53657a;
+  --ok:#107d50;--warn:#935400;--crit:#b52331;
+  --blue:#0868ba;--gold:#bb7410;--violet:#8351c7;--mint:#049a80;--pink:#c04988;--lime:#608529;--peach:#d76827;
+  --plot-tint:8%;
+  --guide:rgba(28,40,56,.35);--tip:#ffffff;--tip-border:#c4d0de;--shadow:#1c283829}
 *{box-sizing:border-box}body,h1,h2,p{margin:0}main{max-width:1250px;margin:auto;padding:0 30px 36px}
 header,.row,footer{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
-header{padding:23px 0;border-bottom:1px solid var(--line)}h1{font-size:19px;font-weight:620;letter-spacing:.2px}
+header{padding:23px 0;border-bottom:1px solid var(--line)}h1{font-size:19px;font-weight:620}
 .brand{display:flex;gap:13px;align-items:center;min-width:0}.logo{flex:none}#host{overflow-wrap:anywhere}
 .sub,small,footer{font-size:13px;color:var(--muted)}#live{color:var(--ok)}#live.bad,.crit{color:var(--crit)}
 #live:before{content:"";display:inline-block;width:8px;height:8px;background:currentColor;border-radius:50%;margin-right:7px}
-section{margin-top:27px}h2{font-size:17px;font-weight:600}h2 span{margin-left:9px;font:13px ui-monospace,monospace;color:var(--muted)}
+#theme{font:inherit;color:var(--fg);background:var(--bg2);border:1px solid var(--line);
+  border-radius:7px;padding:5px 7px;cursor:pointer}
+#theme:hover{background:var(--bg3)}
+#theme:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+section{margin-top:27px}h2{font-size:17px;font-weight:600}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:12px;margin-top:12px}
 #fans,#temps{grid-template-columns:repeat(2,minmax(0,1fr))}
 #fans .tile:only-child,#fans .empty{grid-column:1/-1}
-@media(min-width:791px){#fans .tile svg{flex:1;min-width:0;max-width:66%}}
 @media(max-width:390px){
   #fans .tile{padding:10px}
   #fans .tile b{font-size:21px}
-  #fans .unit{font-size:12px;margin-left:4px}
-  #fans .tile small{font-size:11px}
+  #fans .reading{font-size:12px}
+  #fans .unit{margin-left:4px}
 }
 #temps .empty{grid-column:1/-1}
 /* temperatureSlots reserves the first row for ACPI and the CPU package. */
-#temps>.tile:nth-child(-n+2){display:flex;flex-direction:column}
-#temps>.tile:nth-child(-n+2)>.row:last-child{margin-top:auto;padding-top:10px}
 @media(min-width:791px){
   #temps{grid-template-columns:repeat(4,minmax(0,1fr))}
   #temps>.tile:nth-child(-n+2){grid-column:span 2}
-  #temps>.tile:nth-child(-n+2) svg{flex:1;min-width:0;max-width:66%}
 }
 @media(max-width:355px){#temps>.tile:nth-child(n+3){grid-column:1/-1}}
 #resources{grid-template-columns:repeat(3,minmax(0,1fr))}
-#resources .reading{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:9px 0 5px}
-#resources .reading>div{white-space:nowrap}
-#resources svg{min-width:0}
-#resources .sub{overflow-wrap:anywhere}
+#resources .tile{--value-gap:9px}
+#resources .sub{grid-area:3/1/4/-1;margin-top:5px;overflow-wrap:anywhere}
 .tile.absent{background:transparent;border-style:dashed;color:var(--muted)}
 .tile,.disk{border:1px solid var(--line);border-radius:12px;background:var(--bg2);min-width:0}
-.tile{padding:15px 17px 12px;overflow:hidden}.tile b{font-size:30px;letter-spacing:-1px;font-weight:560}
-.tile svg{height:42px;width:42%;overflow:visible}
-.tile .row:last-of-type{margin-top:10px}.label{overflow-wrap:anywhere;font-weight:530}
-.tile small{font:12px ui-monospace,monospace}.unit{color:var(--muted);font-size:13px;margin-left:6px}
+.tile{padding:15px 17px 12px;overflow:hidden;display:grid;align-content:start;
+  grid-template-columns:fit-content(65%) minmax(0,1fr);font-size:13px;column-gap:2ch;
+  grid-template-rows:auto minmax(calc(var(--value-height) + var(--value-gap)),auto)}
+.tile b{font-size:30px;font-weight:600;line-height:1.2}
+/* Preserve the old label and reading heights so the resource footer stays put. */
+.tile .label{grid-area:1/1;font-size:15px;overflow-wrap:anywhere;font-weight:530}
+.reading{display:contents}
+.reading>div{grid-area:2/1;align-self:center;margin-top:var(--value-gap);white-space:nowrap}
+/* Use the series color for a uniform tint beneath the chart. */
+.reading svg{display:block;width:100%;min-width:0;height:var(--chart-height);overflow:hidden;
+  grid-area:1/2/3/3;align-self:center;margin-bottom:7px;
+  border-radius:0;background-color:color-mix(in srgb,currentColor var(--plot-tint),transparent);
+  cursor:crosshair;pointer-events:all}
+.reading svg *{pointer-events:none}
+#trendHover{position:fixed;z-index:20;width:1px;pointer-events:none;background:var(--guide)}
+#trendDot{position:absolute;left:0;width:10px;height:10px;transform:translate(-50%,-50%);
+  background:currentColor;border:2px solid var(--bg2);box-shadow:0 0 0 1px currentColor;border-radius:50%}
+#trendTip{position:absolute;white-space:nowrap;padding:4px 9px;border:1px solid var(--tip-border);border-radius:6px;
+  background:var(--tip);color:var(--fg);box-shadow:0 3px 12px var(--shadow);font-size:13px;font-weight:600;line-height:1.45}
+.unit{color:var(--muted);margin-left:6px}
 .empty,#diskNote,#warning{padding:13px 0;color:var(--muted);font-size:14px}
 #warning,#diskNote,.warn{color:var(--warn)}#warning:empty,#diskNote:empty{display:none}
 #drives{margin-top:12px;display:grid;gap:10px}.disk summary{display:grid;grid-template-columns:minmax(0,2fr) 1fr .8fr 1fr 1fr 20px;gap:14px;align-items:center;cursor:pointer;padding:16px 18px;list-style:none}
@@ -58,20 +82,24 @@ details[open] summary:after{transform:rotate(180deg)}summary:hover{background:va
 .detail{border-top:1px solid var(--line);padding:14px 18px 18px}.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px 20px}
 .cell{min-width:0;overflow-wrap:anywhere}.cell small{display:block;margin-bottom:3px}.cell strong{font-size:15px;font-weight:570}
 .identity{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,2.5fr);gap:12px 20px;padding-bottom:14px;margin-bottom:14px;border-bottom:1px solid var(--line)}
-.identity strong{font:14px/1.5 ui-monospace,Consolas,monospace;user-select:all}
+.identity strong{font-size:14px;line-height:1.5;font-weight:400;user-select:all}
 @media(max-width:950px){.identity{grid-template-columns:repeat(2,minmax(0,1fr))}.identity .cell:last-child{grid-column:1/-1}}
 @media(max-width:500px){.identity{grid-template-columns:minmax(0,1fr)}}
 .ok{color:var(--ok)}.idle,.unknown{color:var(--muted)}.detail p{margin:0 0 11px;overflow-wrap:anywhere}
 footer{margin-top:28px;border-top:1px solid var(--line);padding-top:17px}
 @media(max-width:790px){main{padding:0 16px 25px}.disk summary{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 1fr 14px;gap:10px}
 .disk summary .cell:first-child{grid-column:1/3}.disk summary .cell:nth-child(2){grid-column:3/4}
-summary:after{grid-row:1;grid-column:4}.row.sub{width:100%}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.tile{padding:12px}.tile b{font-size:24px}.tile svg{width:100%;height:28px}.tile .row{gap:5px}}
+summary:after{grid-row:1;grid-column:4}.row.sub{width:100%}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.tile{padding:12px}.tile b{font-size:24px}
+:root{--chart-height:56px;--value-height:38px}
+.reading svg{margin-bottom:4px}}
+/* Keep both fans side by side even when each tile is too narrow for two columns. */
+@media(max-width:500px){
+  #fans .tile,#temps .tile{grid-template-columns:minmax(0,1fr);--chart-height:40px}
+  #fans .reading svg,#temps .reading svg{grid-area:3/1;margin:5px 0 0}}
 @media(max-width:355px){.grid{grid-template-columns:1fr}}
 @media(max-width:790px){#resources{grid-template-columns:1fr}
-#resources .tile{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);align-items:center;gap:4px 10px}
-#resources .reading{grid-column:2;grid-row:1/3;margin:0}
 #resources .sub{font-size:12px}}
-@media(max-width:390px){#resources .tile{display:block}#resources .reading{margin:3px 0}}
+@media(max-width:390px){#resources .tile{--value-gap:3px}#resources .sub{margin-top:0}}
 </style>
 </head>
 <body>
@@ -81,30 +109,45 @@ summary:after{grid-row:1;grid-column:4}.row.sub{width:100%}.grid{grid-template-c
 <img class="logo" src="/favicon.svg" alt="" width="39" height="39">
 <div><h1>Minisforum MS-03 <span class="sub"> / </span> 硬件监控</h1><p class="sub" id="host">连接主机…</p></div>
 </div>
-<div class="row sub"><span id="live" role="status">正在连接</span><span id="stamp"></span>　只读监视</div>
+<div class="row sub"><span id="live" role="status">正在连接</span><span id="stamp"></span><span>只读监视</span>
+<select id="theme" aria-label="主题" title="自动模式按服务器本地时间 06:00 切换浅色，18:00 切换深色">
+<option value="auto">自动</option><option value="light">浅色</option><option value="dark">深色</option>
+</select></div>
 </header>
 <p id="warning" role="alert"></p>
 <section><div class="row"><h2>系统资源</h2><small>宿主机 · 近 10 分钟</small></div><div class="grid" id="resources"></div></section>
-<section><div class="row"><h2>风扇转速<span id="fanCount"></span></h2><small>BIOS 自动调速 · 近 10 分钟</small></div><div class="grid" id="fans"></div></section>
-<section><div class="row"><h2>温度传感器<span id="tempCount"></span></h2><small>系统与 CPU 温度 · 近 10 分钟</small></div><div class="grid" id="temps"></div></section>
-<section><div class="row"><h2>硬盘健康<span id="diskCount"></span></h2><small id="smartTime">SMART · 等待采集</small></div>
+<section><div class="row"><h2>风扇转速</h2><small>BIOS 自动调速 · 近 10 分钟</small></div><div class="grid" id="fans"></div></section>
+<section><div class="row"><h2>温度传感器</h2><small>系统与 CPU 温度 · 近 10 分钟</small></div><div class="grid" id="temps"></div></section>
+<section><div class="row"><h2>硬盘健康</h2><small id="smartTime">SMART · 等待采集</small></div>
 <p id="diskNote"></p><div id="drives"></div></section>
 <footer><span>MS-03 / PTWSA · IT5571 只读采集</span><span>系统资源、风扇与温度每 5 秒更新 · SMART 每 5 分钟更新</span></footer>
 </main>
+<div id="trendHover" hidden aria-hidden="true"><span id="trendDot"></span><span id="trendTip"></span></div>
 <script>
 "use strict";
 const by=id=>document.getElementById(id);
 const add=(p,tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;p.append(e);return e};
 const number=(v,suffix='')=>v==null?'—':v.toLocaleString('zh-CN')+suffix;
 const clock=t=>t?new Date(t*1000).toLocaleTimeString('zh-CN',{hour12:false}):'—';
-// Series colors identify metrics. Status and warning colors stay independent.
-const ink={blue:'#60b4ff',gold:'#ffcf70',violet:'#be9aff',mint:'#4edbb6',
-           pink:'#f69fcd',lime:'#b7df73',peach:'#ffa16d'};
+// Keep colors live across theme changes, even when sampling is unavailable.
+const ink={blue:'var(--blue)',gold:'var(--gold)',violet:'var(--violet)',mint:'var(--mint)',
+           pink:'var(--pink)',lime:'var(--lime)',peach:'var(--peach)'};
 const resourceColors={cpu:ink.blue,frequency:ink.gold,memory:ink.violet};
 // Use the same physical core labels for sorting and coloring.
 function coreId(s){
   const match=s.chip==='coretemp'&&/^Core\s+(\d+)$/i.exec(s.label);
   return match?Number(match[1]):Number.MAX_SAFE_INTEGER;
+}
+// Use physical IDs from the MS-03, independent of channel order or missing cores.
+const performanceIds=[0,4,8,12];
+function temperatureLabel(s,slot){
+  if(slot===0&&s.label==='temp1')return 'ACPI 温度';
+  if(slot===1)return 'CPU Package';
+  const id=coreId(s),p=performanceIds.indexOf(id);
+  if(p!==-1)return 'P-Core '+(p+1);
+  if(id>=16&&id<=23)return 'E-Core '+(id-16+1);
+  if(id>=32&&id<=35)return 'L-Core '+(id-32+1);
+  return s.label;
 }
 const otherTemperatureColors=[ink.pink,ink.lime,ink.violet,ink.mint,ink.gold,ink.blue];
 function temperatureColor(s,slot){
@@ -112,19 +155,99 @@ function temperatureColor(s,slot){
   if(coreId(s)!==Number.MAX_SAFE_INTEGER)return ink.pink;
   return otherTemperatureColors[(slot-2)%otherTemperatureColors.length];
 }
-function trend(parent,history,color){
+const trendData=new WeakMap();
+// History is in display units here, including GHz after conversion from MHz.
+const axisMax={'%':100,'GHz':4.7,'RPM':8000,'°C':100};
+function trend(parent,history,color,unit){
   const ns='http://www.w3.org/2000/svg', vals=history.filter(Number.isFinite);
   if(vals.length<2)return;
-  const svg=document.createElementNS(ns,'svg'),line=document.createElementNS(ns,'path');
+  const svg=document.createElementNS(ns,'svg');
+  svg.setAttribute('color',color);
   svg.setAttribute('viewBox','0 0 140 42');svg.setAttribute('preserveAspectRatio','none');
-  const lo=Math.min(...vals),hi=Math.max(...vals),spread=hi-lo;
+  const lo=Math.min(...vals),hi=Math.max(...vals),fixedMax=axisMax[unit];
   svg.setAttribute('aria-label','最低 '+lo+'，最高 '+hi);
-  let d='',move=true;
-  history.forEach((v,i)=>{if(!Number.isFinite(v)){move=true;return}
-    d+=(move?'M':'L')+(i*140/(history.length-1)).toFixed(2)+' '+(spread?37-32*(v-lo)/spread:21).toFixed(2)+' ';move=false});
-  line.setAttribute('d',d);line.setAttribute('stroke',color);line.setAttribute('fill','none');
-  line.setAttribute('stroke-width','2');line.setAttribute('vector-effect','non-scaling-stroke');
-  svg.append(line);parent.append(svg);
+  // Close each continuous run separately so missing samples stay empty.
+  const runs=[],heights=[];
+  let run=null;
+  history.forEach((v,i)=>{
+    if(!Number.isFinite(v)){run=null;return}
+    const x=(i*140/(history.length-1)).toFixed(2);
+    // A fixed scale clips only the drawing. The reading and extrema stay raw.
+    const y=42*(1-Math.max(0,Math.min(v,fixedMax))/fixedMax);
+    heights[i]=y/42;
+    if(!run){run={start:x,d:'M'};runs.push(run)}
+    else run.d+='L';
+    run.d+=x+' '+y.toFixed(2);
+  });
+  // Composite once so the top edge stays as translucent as the fill, even at zero.
+  const layer=document.createElementNS(ns,'g');
+  layer.setAttribute('opacity','0.42');
+  svg.append(layer);
+  function path(d,attrs){
+    const p=document.createElementNS(ns,'path');
+    p.setAttribute('d',d);
+    for(const [name,value] of Object.entries(attrs))p.setAttribute(name,value);
+    layer.append(p);
+  }
+  path(runs.map(r=>r.d+'V42H'+r.start+'Z').join(''),{fill:color});
+  path(runs.map(r=>r.d).join(''),{fill:'none',stroke:color,'stroke-width':'1.2',
+       'stroke-linejoin':'round','vector-effect':'non-scaling-stroke'});
+  trendData.set(svg,{history,heights,color,unit});
+  parent.append(svg);
+}
+function pointReading(v,unit){
+  if(!Number.isFinite(v))return '无数据';
+  if(unit==='%')return v.toFixed(1)+'%';
+  if(unit==='GHz')return v.toFixed(2)+' GHz';
+  return number(v,' '+unit);
+}
+// One overlay outside the cards avoids clipping at tile edges. Its marker
+// uses the plotted height, but the tooltip always reads the actual sample.
+let hoverPoint=null;
+function hideTrend(){
+  if(hoverPoint)by('trendHover').hidden=true;
+  hoverPoint=null;
+}
+function showTrend(svg,x,y){
+  const data=trendData.get(svg);
+  if(!data)return hideTrend();
+  const rect=svg.getBoundingClientRect();
+  if(!rect.width||!rect.height||x<rect.left||x>rect.right||y<rect.top||y>rect.bottom)return hideTrend();
+  hoverPoint={x,y};
+  const {history,heights,color,unit}=data,last=history.length-1;
+  const i=Math.round((x-rect.left)/rect.width*last);
+  const px=rect.left+rect.width*i/last,py=rect.height*(heights[i]??0.5);
+  const guide=by('trendHover'),dot=by('trendDot'),tip=by('trendTip');
+  guide.hidden=false;
+  guide.style.left=px+'px';
+  guide.style.top=rect.top+'px';
+  guide.style.height=rect.height+'px';
+  guide.style.color=color;
+  dot.hidden=!Number.isFinite(history[i]);
+  dot.style.top=py+'px';
+  const text=pointReading(history[i],unit);
+  if(tip.textContent!==text)tip.textContent=text;
+  const w=tip.offsetWidth,h=tip.offsetHeight;
+  const left=Math.max(8,Math.min(px-w/2,document.documentElement.clientWidth-w-8));
+  tip.style.left=(left-px)+'px';
+  tip.style.top=(rect.top+py>=h+20?py-h-12:py+12)+'px';
+}
+function restoreTrend(){
+  if(!hoverPoint)return;
+  const {x,y}=hoverPoint;
+  showTrend(document.elementFromPoint(x,y),x,y);
+}
+function watchTrends(){
+  document.addEventListener('pointermove',e=>{
+    if(e.pointerType==='touch')return hideTrend();
+    showTrend(e.target,e.clientX,e.clientY);
+  });
+  document.addEventListener('pointerleave',hideTrend);
+  document.addEventListener('pointercancel',hideTrend);
+  document.addEventListener('keydown',e=>{if(e.key==='Escape')hideTrend()});
+  window.addEventListener('blur',hideTrend);
+  window.addEventListener('resize',restoreTrend);
+  window.addEventListener('scroll',restoreTrend,{passive:true});
 }
 function resources({cpu={},frequency={},memory={}}={}){
   const box=by('resources');
@@ -135,16 +258,21 @@ function resources({cpu={},frequency={},memory={}}={}){
     const row=add(card,'div','reading'),num=add(row,'div');
     add(num,'b',value==null?'unknown':'',value??'—');
     if(value!=null)add(num,'span','unit',unit);
-    trend(row,history||[],resourceColors[key]);
+    trend(row,history||[],resourceColors[key],unit);
     add(card,'div','sub',detail);
   }
   const percent=v=>Number.isFinite(v)?v.toFixed(1):null;
   const ghz=v=>Number.isFinite(v)?(v/1000).toFixed(2):null;
   const gib=v=>(v/2**30).toFixed(2);
   const unavailable='暂无数据';
+  // CPU usage needs two counter snapshots. Skip only the leading warm-up
+  // slots for drawing, keeping real zeros, later gaps and the API data intact.
+  const cpuHistory=cpu.trend||[];
+  const first=cpuHistory.findIndex(Number.isFinite);
   metric('cpu','CPU 使用率',percent(cpu.percent),'%',
          cpu.warming_up?'等待下一次采样':cpu.percent==null?unavailable:
-         (cpu.logical_cpus?cpu.logical_cpus+' 个逻辑 CPU · ':'')+'近 5 秒',cpu.trend);
+         (cpu.logical_cpus?cpu.logical_cpus+' 个逻辑 CPU · ':'')+'近 5 秒',
+         first>0?cpuHistory.slice(first):cpuHistory);
   metric('frequency','CPU 实时频率',ghz(frequency.avg_mhz),'GHz',
          frequency.avg_mhz==null?unavailable:
          '平均值 · 范围 '+ghz(frequency.min_mhz)+'–'+ghz(frequency.max_mhz)+' GHz',
@@ -182,18 +310,17 @@ function sensors(data,kind){
   const fan=kind==='fan',box=by(kind+'s');
   // Older collector snapshots may still contain removed IT5571 temperatures.
   const nodes=fan?dashboardFans(data):data.filter(s=>s.kind===kind&&s.chip!=='ms03_it5571');
-  by(kind+'Count').textContent=nodes.length;box.replaceChildren();
+  box.replaceChildren();
   if(!nodes.length)add(box,'p','empty',fan?'未发现 CPU 或 SSD 风扇转速通道，请检查 hwmon 驱动。':'没有可读取的温度传感器。');
   const slots=fan?nodes:temperatureSlots(nodes);
   for(const [index,s] of slots.entries()){
-    const card=add(box,'div',s.absent?'tile absent':'tile'),head=add(card,'div','row');
-    add(head,'div','label',s.label);
-    if(s.channel&&s.channel!==s.label)add(head,'small','',s.channel);
-    add(card,'small','',s.chip);
-    const row=add(card,'div','row'),num=add(row,'div');
+    const card=add(box,'div',s.absent?'tile absent':'tile');
+    // Keep hwmon labels intact for matching, including the reserved empty slots.
+    add(card,'div','label',fan?s.label:temperatureLabel(s,index));
+    const row=add(card,'div','reading'),num=add(row,'div');
     add(num,'b',s.value==null&&!s.absent?'warn':'',number(s.value));
     add(num,'span','unit',s.absent?'未检测到':s.value==null?'读取失败':fan?'RPM':'°C');
-    trend(row,s.trend||[],fan?ink.mint:temperatureColor(s,index));
+    trend(row,s.trend||[],fan?ink.mint:temperatureColor(s,index),fan?'RPM':'°C');
   }
 }
 const states={ok:'正常',warn:'注意',crit:'故障',idle:'休眠',unknown:'未知',error:'读取失败'};
@@ -206,7 +333,7 @@ function disks(data){
   by('diskNote').textContent=[data.smart_error,stale?'硬盘采集已超时，显示上次结果。':''].filter(Boolean).join(' ');
   if(lastSmart===data.smart_at)return;lastSmart=data.smart_at;
   const container=by('drives'),opened=new Set([...container.querySelectorAll('details[open]')].map(e=>e.dataset.device));
-  container.replaceChildren();by('diskCount').textContent=data.disks.length;
+  container.replaceChildren();
   if(!data.disks.length&&data.smart_at)add(container,'p','empty','未发现本机直连的物理磁盘。');
   for(const d of data.disks){
     const panel=add(container,'details','disk');panel.dataset.device=d.device;panel.open=opened.has(d.device);
@@ -224,21 +351,65 @@ function disks(data){
     if(!m.childElementCount)add(detail,'small','','未取得详细属性。');
   }
 }
+// Only the server supplies wall time. Use elapsed time between status replies.
+const hourMs=3600000;
+let localMs=0,clockTick=0,themeTimer;
+function serverTheme(ms){
+  const local=ms%(24*hourMs);
+  if(local<6*hourMs)return {theme:'dark',delay:6*hourMs-local};
+  if(local<18*hourMs)return {theme:'light',delay:18*hourMs-local};
+  return {theme:'dark',delay:30*hourMs-local};
+}
+function applyTheme(){
+  clearTimeout(themeTimer);
+  let theme=by('theme').value;
+  if(theme==='auto'){
+    const state=serverTheme(localMs+(performance.now()-clockTick));
+    theme=state.theme;
+    themeTimer=setTimeout(applyTheme,Math.ceil(state.delay));
+  }
+  if(document.documentElement.dataset.theme!==theme)document.documentElement.dataset.theme=theme;
+}
+function syncTheme(raw){
+  if(!raw||!/^\d{1,8}$/.test(raw)||Number(raw)>=24*hourMs)return;
+  localMs=Number(raw);
+  clockTick=performance.now();
+  applyTheme();
+}
+function watchTheme(){
+  const key='ms03.theme',select=by('theme');
+  const valid=v=>v==='light'||v==='dark'?v:'auto';
+  try{select.value=valid(localStorage.getItem(key))}catch{select.value='auto'}
+  select.addEventListener('change',()=>{
+    applyTheme();
+    try{localStorage.setItem(key,select.value)}catch{}
+  });
+  window.addEventListener('storage',e=>{
+    if(e.key===key||e.key===null){select.value=valid(e.newValue);applyTheme()}
+  });
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)applyTheme()});
+  window.addEventListener('pageshow',applyTheme);
+  syncTheme(document.documentElement.dataset.localMs);
+}
 async function refresh(){
   try{
     const r=await fetch('/api/status',{cache:'no-store',signal:AbortSignal.timeout(4500)});
+    syncTheme(r.headers.get('X-MS03-Local-Ms'));
     if(!r.ok)throw Error();
     const d=await r.json();const stale=Date.now()/1000-d.time>20;
     if(!stale&&d.host)document.title=d.host+' · 硬件监控';
-    by('host').textContent=[d.host,d.product,d.board].filter(Boolean).join('  /  ');
+    const cpuModel=(d.cpu_model??'').replace(/\((?:R|TM)\)/gi,' ').replace(/\s+/g,' ').trim();
+    by('host').textContent=[d.host,d.product,cpuModel].filter(Boolean).join('  /  ');
     by('live').textContent=stale?'数据已过期':'监视中';by('live').className=stale?'bad':'';
     by('stamp').textContent=clock(d.time);
     by('warning').textContent=stale?'采集服务未及时更新，以下是上次数据。':d.warning;
     resources(d.resources);sensors(d.sensors,'fan');sensors(d.sensors,'temp');disks(d);
   }catch{by('live').textContent='连接中断';by('live').className='bad';by('warning').textContent='当前无法读取采集结果，已显示的数值可能已过期。'}
-  finally{setTimeout(refresh,5000)}
+  finally{setTimeout(refresh,5000);restoreTrend()}
 }
 refresh();
+watchTrends();
+watchTheme();
 </script>
 </body>
 </html>
