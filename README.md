@@ -4,9 +4,9 @@
 
 一个 amd64 DEB 安装 MS-03 专用 DKMS 驱动、lm-sensors 检测工具、采集服务和中文 Web 面板。支持 Proxmox VE 和 Debian 宿主机。风扇由 BIOS 调速，驱动没有 PWM、强制匹配或调试寄存器接口。
 
-![image](https://github.com/shenlijun/minisforum-ms03-it5571/blob/main/screenshot.png)
+[查看旧版面板截图](https://github.com/shenlijun/minisforum-ms03-it5571/blob/v0.1.1-6/screenshot.png)
 
-> **硬件验证状态**　IT5571 的读数及通道位置仍需在实机上核对。驱动只读取 TACH1–3 三路候选风扇转速，风扇与物理部件的对应关系尚未核实。
+> **风扇通道**　Web 面板将 TACH1（fan1）显示为「CPU风扇」，TACH3（fan3）显示为「SSD风扇」。TACH2（fan2）与 PCIe 风扇的对应关系尚未确认，面板不显示该通道。驱动、命令行和采集接口仍保留三路读数。
 
 ## 安装
 
@@ -24,7 +24,7 @@ cat /sys/class/dmi/id/{sys_vendor,product_name,board_name}
 在下载目录执行。校验文件用于核对完整性，安装只需要一个 DEB。APT 需要能访问已配置的软件源以补齐系统依赖。
 
 ```bash
-deb=minisforum-ms03-it5571_0.1.1-6_amd64.deb
+deb=minisforum-ms03-it5571_0.1.1-7_amd64.deb
 sha256sum -c "$deb.sha256" &&
 apt update &&
 apt install "./$deb"
@@ -74,7 +74,7 @@ journalctl -u minisforum-monitor.service -b -n 15 --no-pager
 
 ### 趋势曲线配色
 
-CPU 使用率、实时频率和内存占用分别用蓝色、金色和紫色。TACH1、TACH2、TACH3 的转速曲线统一用薄荷绿。首行的 `temp1 · acpitz` 和 `Package id 0 · coretemp` 温度曲线统一用橙色，所有 Core 温度曲线统一用粉色。通道缺失或核心编号不连续时，这三组曲线的颜色保持不变。告警仍由状态文字和告警色标识。
+CPU 使用率、实时频率和内存占用分别用蓝色、金色和紫色。CPU风扇和 SSD风扇同排等宽显示，转速曲线均为薄荷绿。首行的 `temp1 · acpitz` 和 `Package id 0 · coretemp` 温度曲线统一用橙色，所有 Core 温度曲线统一用粉色。通道缺失或核心编号不连续时，这三组曲线的颜色保持不变。告警仍由状态文字和告警色标识。
 
 ### 温度卡片顺序
 
