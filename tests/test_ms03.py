@@ -22,6 +22,35 @@ import smart
 import diskio
 
 
+# Check the actual grid children emitted by the packaged script in both DOM mocks.
+TIP_CHECKS = r"""
+function tipText(tip) {
+  const cells=Array.from(tip.children);
+  if(cells.length===1){
+    assert.equal(tip.className,'');
+    assert.equal(cells[0].className,'tip-value');
+    return cells[0].textContent;
+  }
+  assert.equal(tip.className,'multi');
+  assert.ok(cells.length>=6 && cells.length%3===0);
+  const rows=[];
+  for(let i=0;i<cells.length;i+=3){
+    const [name,colon,value]=cells.slice(i,i+3);
+    assert.deepEqual([name.className,colon.className,value.className],
+                     ['tip-name','tip-colon','tip-value']);
+    assert.equal(colon.textContent,'：');
+    const parts=Array.from(name.children,e=>e.textContent);
+    const label=parts.join('');
+    if(label==='I/O负载')assert.deepEqual(parts,['I/O','负','载']);
+    else if(label==='实时IOPS')assert.deepEqual(parts,['实','时','IOPS']);
+    else assert.deepEqual(parts,[...label]);
+    rows.push(label+colon.textContent+value.textContent);
+  }
+  return rows.join('\n');
+}
+"""
+
+
 class Package(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -1383,6 +1412,19 @@ assert.equal(trendData.get(alone)[2].runs.map(run=>run.d).join(''),'');
 """
         subprocess.run(["node", "-"], input=script+checks, text=True, check=True, timeout=10)
 
+    def test_hover_grid(self):
+        html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
+        css = html.split("<style>")[1].split("</style>")[0]
+        grid = css.split("#trendTip.multi{", 1)[1].split("}", 1)[0]
+        self.assertIn("display:grid", grid)
+        self.assertIn("grid-template-columns:max-content 1em minmax(0,max-content)", grid)
+        self.assertIn("align-items:baseline", grid)
+        name = css.split("#trendTip .tip-name{", 1)[1].split("}", 1)[0]
+        self.assertIn("justify-content:space-between", name)
+        self.assertNotIn("margin-inline-start:auto", css.split("#trendTip.multi{", 1)[1].split(".unit{", 1)[0])
+        self.assertIn("#trendTip .tip-colon{text-align:center}", css)
+        self.assertIn("text-align:left", css.split("#trendTip .tip-value{", 1)[1].split("}", 1)[0])
+
     @unittest.skipUnless(shutil.which("node"), "Node.js exercises the packaged dashboard")
     def test_hover_readings(self):
         html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
@@ -1428,13 +1470,15 @@ assert.equal(dot.hidden,false);
 assert.equal(dot.style.top,'56px');
 assert.equal(guide.style.left,'10px');
 assert.equal(parseFloat(tip.style.left)+10,8);
-assert.equal(tip.textContent,'占用 0.0%\n频率 1.00 GHz\n温度 -5 °C\n风扇 0 RPM');
+assert.equal(tipText(tip),'占用：0.0%\n频率：1.00 GHz\n温度：-5 °C\n风扇：0 RPM');
+const firstCells=tip.children.slice();
 move(cpu,160);
+assert.ok(firstCells.every((cell,index)=>cell===tip.children[index]));
 assert.equal(guide.style.left,'160px');
 assert.equal(dot.hidden,false);
 assert.equal(dot.style.top,'42px');
 assert.equal(dot.style.color,'var(--cpu-usage)');
-assert.equal(tip.textContent,'占用 25.0%\n频率 2.35 GHz\n温度 50 °C\n风扇 '+number(4000,' RPM'));
+assert.equal(tipText(tip),'占用：25.0%\n频率：2.35 GHz\n温度：50 °C\n风扇：'+number(4000,' RPM'));
 for(const [id,color] of [['frequencyDot','var(--cpu-frequency)'],['packageDot','var(--cpu-temperature)'],['fanDot','var(--cpu-fan)']]){
   assert.equal(by(id).hidden,false);
   assert.equal(by(id).style.top,'28px');
@@ -1442,26 +1486,28 @@ for(const [id,color] of [['frequencyDot','var(--cpu-frequency)'],['packageDot','
 }
 move(cpu,310);
 for(const id of ['trendDot','frequencyDot','packageDot','fanDot'])assert.equal(by(id).style.top,'0px');
-assert.equal(tip.textContent,'占用 100.0%\n频率 5.10 GHz\n温度 107.5 °C\n风扇 '+number(8200,' RPM'));
+assert.equal(tipText(tip),'占用：100.0%\n频率：5.10 GHz\n温度：107.5 °C\n风扇：'+number(8200,' RPM'));
 assert.equal(parseFloat(tip.style.left)+310+tip.offsetWidth,312);
 move(by('memoryPlot').children[0],160);
-assert.equal(tip.textContent,'总计 100.00 GiB\n已用 68.00 GiB\nZFS ARC 无数据\n可用 32.00 GiB');
+assert.notEqual(tip.children[0],firstCells[0]);
+assert.equal(tipText(tip),'总计：100.00 GiB\n已用：68.00 GiB\nZFS：无数据\n可用：32.00 GiB');
 assert.equal(dot.style.top,'0px');
 assert.ok(Math.abs(parseFloat(by('frequencyDot').style.top)-56*.32)<1e-6);
 for(const id of ['packageDot','fanDot'])assert.equal(by(id).hidden,true);
 move(chart('resources',1),160);
-assert.equal(tip.textContent,number(2510,' RPM'));
+assert.equal(tipText(tip),number(2510,' RPM'));
+assert.equal(tip.children.length,1);
 assert.ok(Math.abs(parseFloat(dot.style.top)-56*(1-2510/8000))<1e-6);
 dashboard({cpu:{trend:[null,12,null,24]},frequency:{trend:[1000,1800,2100,2400]}},[]);
 move(summary(),160);
 assert.equal(dot.hidden,true);
-assert.ok(tip.textContent.startsWith('占用 无数据\n频率 2.10 GHz'));
+assert.ok(tipText(tip).startsWith('占用：无数据\n频率：2.10 GHz'));
 dashboard({cpu:{percent:0,trend:[0,33.3,66]}},[]);
 move(cpu,160);
 target=summary();target.rect=rect;
 restoreTrend();
-assert.ok(tip.textContent.startsWith('占用 33.3%'));
-assert.ok(tip.textContent.endsWith('风扇 无数据'));
+assert.ok(tipText(tip).startsWith('占用：33.3%'));
+assert.ok(tipText(tip).endsWith('风扇：无数据'));
 assert.equal(guide.hidden,false);
 target=null;
 window.events.scroll();assert.equal(guide.hidden,true);
@@ -1491,21 +1537,27 @@ for(const [i,layer] of overlay.children.entries()){
 assert.equal(overlay.children[0].children[0].d,'M0.00 21.00L46.67 0.00V42H0.00ZM140.00 0.00V42H140.00Z');
 assert.equal(overlay.children[0].children[1].d,'M0.00 21.00L46.67 0.00M140.00 0.00');
 assert.deepEqual(trendData.get(overlay)[1].history,[2.35,4.7,null,4.9]);
-for(const [x,t,missing,speedY] of [[10,'温度 42 °C · 频率 2.35 GHz',false,28],
-    [110,'温度 无数据 · 频率 4.70 GHz',true,0],[210,'温度 50 °C · 频率 无数据',false,null],
-    [310,'温度 52 °C · 频率 4.90 GHz',false,0]]){
-  move(overlay,x);assert.equal(tip.textContent,t);assert.equal(dot.hidden,missing);
+for(const [x,t,missing,speedY] of [[10,'温度：42 °C\n频率：2.35 GHz',false,28],
+    [110,'温度：无数据\n频率：4.70 GHz',true,0],[210,'温度：50 °C\n频率：无数据',false,null],
+    [310,'温度：52 °C\n频率：4.90 GHz',false,0]]){
+  move(overlay,x);assert.equal(tipText(tip),t);assert.equal(dot.hidden,missing);
   assert.equal(speedDot.hidden,speedY===null);
   if(speedY!==null)assert.equal(speedDot.style.top,speedY+'px');
 }
+// At full clock speed the frequency marker is on the top edge of the chart.
+assert.equal(parseFloat(tip.style.top)+tip.offsetHeight,-12);
+move(overlay,310,30,{...rect,top:10,bottom:66});
+assert.ok(parseFloat(tip.style.top)>=parseFloat(dot.style.top)+12);
+move(overlay,110,30,{...rect,top:10,bottom:66});
+assert.equal(parseFloat(tip.style.top),12);
 move(chart('resources',1),160);
 assert.equal(speedDot.hidden,true);
 dashboard({},[{...core,trend:[null,null],freq_trend_mhz:[1000,1400]}]);
 move(chart('temps'),310);
-assert.equal(tip.textContent,'温度 无数据 · 频率 1.40 GHz');
+assert.equal(tipText(tip),'温度：无数据\n频率：1.40 GHz');
 dashboard({},[{...core,freq_mhz:null,freq_trend_mhz:[null,null,null,null]}]);
 move(chart('temps'),310);
-assert.equal(tip.textContent,'温度 52 °C · 频率 无数据');
+assert.equal(tipText(tip),'温度：52 °C\n频率：无数据');
 assert.equal(by('temps').children[0].children[1].children[0].children[2].textContent,'—');
 dashboard({},[temp]);assert.equal(by('coreLegend').hidden,true);
 const MiB=2**20,total=1000*MiB;
@@ -1541,7 +1593,8 @@ for (const path of bands()){
   assert.match(path.opacity,/^var\(--mem-.*-alpha\)$/);
 }
 move(chartMem(),160);
-assert.equal(tip.textContent,'总计 1000.00 MiB\n已用 600.00 MiB\nZFS ARC 200.00 MiB\n可用 400.00 MiB');
+assert.equal(tipText(tip),'总计：1000.00 MiB\n已用：600.00 MiB\nZFS：200.00 MiB\n可用：400.00 MiB');
+assert.deepEqual(legendText(),['总计','已用','ZFS ARC','可用']);
 assert.equal(by('trendDot').style.top,'0px');
 assert.ok(Math.abs(parseFloat(by('frequencyDot').style.top)-56*.4)<1e-6);
 assert.ok(Math.abs(parseFloat(by('packageDot').style.top)-56*.8)<1e-6);
@@ -1580,7 +1633,7 @@ assert.deepEqual(trendData.get(chartMem())[2].history,[null,null,100*MiB,200*MiB
 assert.equal(bands()[0].d,'M0.00 0.00L35.00 0.00V0H0.00ZM105.00 8.40L140.00 17.64V0H105.00Z');
 assert.equal(bands()[2].d,'M105.00 33.60L140.00 38.64V42H105.00Z');
 move(chartMem(),160);
-assert.equal(tip.textContent,'总计 1000.00 MiB\n已用 无数据\nZFS ARC 100.00 MiB\n可用 无数据');
+assert.equal(tipText(tip),'总计：1000.00 MiB\n已用：无数据\nZFS：100.00 MiB\n可用：无数据');
 assert.equal(by('packageDot').hidden,true);
 memoryPanel({...memory,total_trend_bytes:[total],available_trend_bytes:[420*MiB]},arc);
 assert.equal(chartMem().textContent,'等待下一次采样');
@@ -1613,10 +1666,10 @@ const all=Array.from({length:120},(_,i)=>i%101);
 dashboard({cpu:{trend:all}},[]);
 for(let i=0;i<120;i++){
   move(summary(),10+300*i/119);
-  assert.equal(tip.textContent.split('\n')[0],'占用 '+all[i].toFixed(1)+'%');
+  assert.equal(tipText(tip).split('\n')[0],'占用：'+all[i].toFixed(1)+'%');
 }
 """
-        subprocess.run(["node", "-"], input=script+checks, text=True, check=True, timeout=10)
+        subprocess.run(["node", "-"], input=script+TIP_CHECKS+checks, text=True, check=True, timeout=10)
 
     @unittest.skipUnless(shutil.which("node"), "Node.js checks disk charts")
     def test_live_disk_dashboard(self):
@@ -1686,8 +1739,8 @@ fitDiskNames();assert.equal(model.style.fontSize,'13px');
 model.scrollWidth=180;
 fitDiskNames();assert.equal(model.style.fontSize,'');assert.equal(idWidth(),212);
 const [lstats,lplot]=left.children, [rstats,rplot]=right.children;
-assert.deepEqual(labelsOf(lstats),['读取速度','写入速度','I/O 负载']);
-assert.deepEqual(labelsOf(rstats),['读取延迟','写入延迟','实时 IOPS']);
+assert.deepEqual(labelsOf(lstats),['读取速度','写入速度','I/O负载']);
+assert.deepEqual(labelsOf(rstats),['读取延迟','写入延迟','实时IOPS']);
 assert.equal(lplot.children[0].textContent,'等待下一次采样');
 assert.equal(lstats.children[0].children[1].children[0].textContent,'待采样');
 const payload={read_mbps:48.8,write_mbps:19.3,busy_pct:14.8,read_ms:.08,write_ms:.21,iops:8426};
@@ -1705,10 +1758,10 @@ for(const plot of [lplot,rplot]){
 const tip=by('trendTip');
 tip.offsetWidth=160;tip.offsetHeight=60;
 showTrend(rplot.children[0],504,115);
-assert.equal(tip.textContent,'读取延迟 0.08 ms\n写入延迟 0.21 ms\n实时 IOPS 8,426 次/s');
+assert.equal(tipText(tip),'读取延迟：0.08 ms\n写入延迟：0.21 ms\n实时IOPS：8,426 次/s');
 assert.equal(by('fanDot').hidden,true);
 showTrend(lplot.children[0],80,115);
-assert.equal(tip.textContent,'读取速度 97.6 MB/s\n写入速度 38.6 MB/s\nI/O 负载 29.6%');
+assert.equal(tipText(tip),'读取速度：97.6 MB/s\n写入速度：38.6 MB/s\nI/O负载：29.6%');
 for(const [key,v] of Object.entries({read_mbps:1210,write_mbps:6,iops:162000,read_ms:null,write_ms:7.25})){
   d.io[key]=v;d.io.trend[key].push(v);
 }
@@ -1718,7 +1771,7 @@ const L=trendData.get(lplot.children[0]), R=trendData.get(rplot.children[0]);
 assert(L[0].max>=1210&&L[0].max===L[1].max&&L[2].max===100);
 assert(R[0].max===R[1].max&&R[1].max>=7.25&&R[2].max>=162000);
 showTrend(rplot.children[0],504,115);
-assert.equal(tip.textContent,'读取延迟 无数据\n写入延迟 7.25 ms\n实时 IOPS 162,000 次/s');
+assert.equal(tipText(tip),'读取延迟：无数据\n写入延迟：7.25 ms\n实时IOPS：162,000 次/s');
 assert.equal(by('trendDot').hidden,true);
 assert.equal(by('packageDot').hidden,false);
 assert.equal(rstats.children[2].children[1].children[0].textContent,'162,000');
@@ -1776,7 +1829,7 @@ assert(!sata.open);
 assert.deepEqual(labelsOf(sata.children[1].children[2]),['通电时间','重映射扇区 · 05','待处理扇区 · C5']);
 assert(!diskPlots.has('/dev/nvme0'));
 """
-        subprocess.run(["node","-"],input=script+checks,text=True,check=True,timeout=10)
+        subprocess.run(["node","-"],input=script+TIP_CHECKS+checks,text=True,check=True,timeout=10)
 
     def test_trend_contrast(self):
         html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
