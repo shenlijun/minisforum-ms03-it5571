@@ -100,7 +100,7 @@ def cpu_percent(previous, current):
     return round(100 * (total - delta[3] - delta[4]) / total, 1)
 
 
-def frequencies(root, proc, ids):
+def frequency_samples(root, proc, ids):
     """Sample each logical CPU once, filling gaps by processor ID."""
     values = {}
     for i in ids:
@@ -126,6 +126,10 @@ def frequencies(root, proc, ids):
                     continue
                 if (not ids or cpu in ids) and 0 < mhz < float("inf"):
                     values[cpu] = mhz
+    return values
+
+
+def frequency_summary(values):
     if not values:
         return dict(avg_mhz=None, min_mhz=None, max_mhz=None, count=0)
     speeds = values.values()
@@ -134,16 +138,86 @@ def frequencies(root, proc, ids):
                 count=len(speeds))
 
 
+def core_frequencies(root, proc, ids, values):
+    """Match coretemp's physical Core N, never the logical cpuN or hwmon index."""
+    groups = collections.defaultdict(list)
+    domains = collections.defaultdict(set)
+    fallback = None
+    for cpu in ids or values:
+        topology = root / "devices/system/cpu" / f"cpu{cpu}" / "topology"
+        core = smart.read(topology / "core_id")
+        package = smart.read(topology / "physical_package_id")
+        die = smart.read(topology / "die_id")
+        if not core.isdecimal():
+            if fallback is None:
+                fallback = {}
+                for entry in re.split(r"\n\s*\n", smart.read(proc / "cpuinfo")):
+                    fields = dict(re.findall(r"^(processor|core id|physical id)\s*:\s*(\d+)\s*$",
+                                             entry, re.M))
+                    if "processor" in fields and "core id" in fields:
+                        fallback[int(fields["processor"])] = fields
+            info = fallback.get(cpu, {})
+            core = info.get("core id")
+            package = package or info.get("physical id", "")
+            if core is None:
+                continue
+        key = int(core)
+        domains[key].add((package, die))
+        if cpu in values:
+            groups[key].append(values[cpu])
+    # A physical core may have multiple online threads. Never mix dies or sockets.
+    return {key: round(sum(speeds) / len(speeds), 1)
+            for key, speeds in groups.items() if len(domains[key]) == 1}
+
+
+def zfs_arc_bytes(proc):
+    """Current resident ARC size in bytes, distinct from c, c_max and l2_size."""
+    stats = smart.read(proc / "spl/kstat/zfs/arcstats")
+    rows = re.findall(r"^[ \t]*size[ \t]+(.*)$", stats, re.M)
+    if len(rows) != 1:
+        return None
+    value = re.fullmatch(r"4[ \t]+([0-9]{1,20})[ \t]*", rows[0])
+    if not value:
+        return None
+    size = int(value[1])
+    return size if size < 2**64 else None
+
+
+def memory_breakdown(fields, arc_bytes=None):
+    """Partition physical RAM without changing the MemAvailable usage metric."""
+    required = ("MemTotal", "MemFree", "Buffers", "Cached", "Shmem", "SReclaimable")
+    if not all(key in fields for key in required):
+        return None
+    total, free, buffers, cached, shared, reclaimable = (fields[k] for k in required)
+    # Cached includes shmem. SReclaimable belongs to the cache, not the
+    # regular allocation. Never add either to MemTotal - MemAvailable.
+    cache = cached + reclaimable - shared
+    regular = total - free - buffers - cached - reclaimable
+    if total <= 0 or cache < 0 or regular < 0:
+        return None
+    parts = dict(regular_bytes=regular, shared_bytes=shared, buffers_bytes=buffers,
+                 cache_bytes=cache, free_bytes=free)
+    # The counters are not read atomically. If the split is inconsistent,
+    # keep the original breakdown instead of clipping ARC or double counting.
+    if arc_bytes is not None and 0 <= arc_bytes <= regular:
+        parts["regular_bytes"] -= arc_bytes
+        parts["arc_bytes"] = arc_bytes
+    return parts
+
+
 def memory_usage(proc):
-    fields = dict(re.findall(r"^(MemTotal|MemAvailable):\s+(\d+)\s+kB$",
-                             smart.read(proc / "meminfo"), re.M))
-    total = int(fields.get("MemTotal", 0)) * 1024
-    available = int(fields.get("MemAvailable", -1)) * 1024
+    pairs = re.findall(r"^(MemTotal|MemFree|MemAvailable|Buffers|Cached|Shmem|SReclaimable):"
+                       r"[ \t]+(\d+)[ \t]+kB[ \t]*$", smart.read(proc / "meminfo"), re.M)
+    fields = {key: int(value) * 1024 for key, value in pairs}
+    total = fields.get("MemTotal", 0)
+    available = fields.get("MemAvailable", -1)
+    breakdown = memory_breakdown(fields, zfs_arc_bytes(proc))
     if not total or not 0 <= available <= total:
-        return dict(total_bytes=None, used_bytes=None, available_bytes=None, percent=None)
+        return dict(total_bytes=total or None, used_bytes=None, available_bytes=None,
+                    percent=None, breakdown=breakdown)
     used = total - available
     return dict(total_bytes=total, used_bytes=used, available_bytes=available,
-                percent=round(100 * used / total, 1))
+                percent=round(100 * used / total, 1), breakdown=breakdown)
 
 
 class Monitor:
@@ -164,12 +238,21 @@ class Monitor:
         cpu = dict(percent=cpu_percent(previous, ticks), logical_cpus=len(ids),
                    warming_up=ticks is not None and previous is None)
         self.previous_cpu, self.previous_ids = ticks, ids
-        return dict(cpu=cpu, frequency=frequencies(self.root, self.proc, ids),
-                    memory=memory_usage(self.proc))
+        speeds = frequency_samples(self.root, self.proc, ids)
+        return dict(cpu=cpu, frequency=frequency_summary(speeds),
+                    memory=memory_usage(self.proc)), ids, speeds
 
     def snapshot(self):
-        resources = self.resources()
+        resources, ids, speeds = self.resources()
         sensors = samples(self.root)
+        core_ids = {}
+        for sensor in sensors:
+            if sensor["chip"] == "coretemp" and sensor["kind"] == "temp":
+                match = re.fullmatch(r"Core\s+(\d+)", sensor["label"], re.I)
+                if match:
+                    core_ids[sensor["id"]] = int(match[1])
+        counts = collections.Counter(core_ids.values())
+        mhz = core_frequencies(self.root, self.proc, ids, speeds) if core_ids else {}
         cache = {}
 
         def record(key, value):
@@ -180,8 +263,16 @@ class Monitor:
 
         for key, item in resources.items():
             item["trend"] = record(key, item["avg_mhz" if key == "frequency" else "percent"])
+        memory = resources["memory"]
+        memory["breakdown_trend"] = record("memory_breakdown", memory["breakdown"])
         for s in sensors:
-            s["trend"] = record(s["id"], s["value"])
+            key = (s["id"], s["label"])
+            s["trend"] = record(key, s["value"])
+            if s["id"] in core_ids:
+                core = core_ids[s["id"]]
+                value = mhz.get(core) if counts[core] == 1 else None
+                s["freq_mhz"] = value
+                s["freq_trend_mhz"] = record((*key, "MHz"), value)
         self.history = cache
         warning = ""
         if not any(s["chip"] == FAN_CHIP for s in sensors):

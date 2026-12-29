@@ -214,19 +214,181 @@ esac""")
         self.write("proc/cpuinfo", "processor : 0\ncpu MHz : NaN\nprocessor : 2\ncpu MHz : inf")
         self.assertIsNone(m.snapshot()["resources"]["frequency"]["avg_mhz"])
 
+    def add_core(self, index, core, chip="hwmon2", value="41000"):
+        base = "sys/class/hwmon/" + chip + "/"
+        self.write(base + "name", "coretemp")
+        self.write(base + f"temp{index}_label", "Core " + str(core))
+        self.write(base + f"temp{index}_input", value)
+        return base + f"temp{index}_input"
+
+    def add_cpu(self, logical, core, mhz, package=0, die=0):
+        path = f"sys/devices/system/cpu/cpu{logical}/"
+        self.write(path + "topology/core_id", str(core))
+        self.write(path + "topology/physical_package_id", str(package))
+        self.write(path + "topology/die_id", str(die))
+        return self.write(path + "cpufreq/scaling_cur_freq", str(mhz * 1000))
+
+    def test_core_overlay_physical_ids(self):
+        ids = [0, 4, 8, 12, *range(16, 24), *range(32, 36)]
+        self.write("proc/stat", "cpu 1 0 0 0 0 0 0 0" + "".join(f"\ncpu{i} 0" for i in range(16)))
+        expected = {}
+        for i, core in enumerate(reversed(ids)):
+            expected["Core " + str(core)] = 1100 + i * 150
+            self.add_cpu(i, core, 1100 + i * 150)
+            self.add_core(3 + i * 2, core)
+        base = "sys/class/hwmon/hwmon2/"
+        self.write(base+"temp1_label", "Package id 0")
+        self.write(base+"temp1_input", "46000")
+        self.write("sys/class/hwmon/hwmon5/name", "xe")
+        self.write("sys/class/hwmon/hwmon5/temp1_label", "Core 4")
+        self.write("sys/class/hwmon/hwmon5/temp1_input", "42000")
+        m = monitor.Monitor(self.fs / "sys")
+        with patch.object(monitor, "frequency_samples", wraps=monitor.frequency_samples) as sample:
+            data = json.loads(monitor.serialize(m.snapshot()))
+            sample.assert_called_once()
+        for v in data["sensors"]:
+            if v["chip"] == "coretemp" and v["label"] in expected:
+                self.assertEqual(v["freq_mhz"], expected.pop(v["label"]))
+                self.assertEqual(v["freq_trend_mhz"], [v["freq_mhz"]])
+            else:
+                self.assertNotIn("freq_mhz", v)
+        self.assertEqual(expected, {})
+        self.assertEqual(data["resources"]["frequency"]["avg_mhz"], 2225)
+
+    def test_core_overlay_gaps_history_and_hotplug(self):
+        self.write("proc/stat", "cpu 1 0 0 0 0 0 0 0\ncpu2 0\ncpu4 0")
+        self.add_cpu(4, 0, 1000)
+        speed = self.add_cpu(2, 32, 2100)
+        path = self.add_core(6, 32)
+        m = monitor.Monitor(self.fs / "sys")
+        def read_core():
+            return m.snapshot()["sensors"][0]
+        self.assertEqual(read_core()["freq_mhz"], 2100)
+        speed.write_text("invalid")
+        self.assertIsNone(read_core()["freq_mhz"])
+        speed.write_text("1600000")
+        self.write(path, "?")
+        self.assertIsNone(read_core()["value"])
+        self.write(path, "46000")
+        self.write("proc/stat", "cpu 1 0 0 0 0 0 0 0\ncpu4 0")
+        now = read_core()
+        self.assertEqual(now["freq_trend_mhz"], [2100, None, 1600, None])
+        self.assertEqual(now["trend"], [41, 41, None, 46])
+        self.write("proc/stat", "cpu 1 0 0 0 0 0 0 0\ncpu2 0")
+        for _ in range(121):
+            now = read_core()
+        self.assertEqual(now["freq_trend_mhz"], [1600] * 120)
+        self.assertEqual(now["trend"], [46] * 120)
+        self.add_core(6, 0)
+        now = read_core()
+        self.assertEqual(now["trend"], [41])
+        self.assertEqual(now["freq_trend_mhz"], [None])
+
+    def test_core_topology_fallback_and_ambiguity(self):
+        self.write("proc/cpuinfo", "processor : 0\nphysical id : 0\ncore id : 16\ncpu MHz : 1900.0\n\n"
+                   "processor : 16\nphysical id : 0\ncpu MHz : 4050\n\n"
+                   "processor : 22\nphysical id : 0\ncore id : 16\ncpu MHz : 2100")
+        self.add_core(2, 16)
+        self.add_core(3, 0)
+        m = monitor.Monitor(self.fs / "sys")
+        a, b = m.snapshot()["sensors"][:2]
+        self.assertEqual(a["freq_mhz"], 2000)
+        self.assertIsNone(b["freq_mhz"])
+        self.add_core(2, 16, "hwmon4")
+        self.assertFalse(any(s.get("freq_mhz") for s in m.snapshot()["sensors"]))
+        self.add_cpu(0, 16, 1900, package=1)
+        self.add_cpu(22, 16, 2100)
+        values = {0:1900, 22:2100}
+        for pkg, die in ((1, 0), (0, 1)):
+            self.add_cpu(0, 16, 1900, package=pkg, die=die)
+            self.assertEqual(monitor.core_frequencies(m.root, m.proc, [0, 22], values), {})
+
     def test_memory_available(self):
         m = monitor.Monitor(self.fs / "sys")
         self.write("proc/meminfo", "MemTotal: 8388608 kB\nMemFree: 16 kB\n"
                    "MemAvailable: 6291456 kB\nSwapTotal: 1024 kB")
         self.assertEqual(m.snapshot()["resources"]["memory"],
                          dict(total_bytes=8 << 30, used_bytes=2 << 30,
-                              available_bytes=6 << 30, percent=25, trend=[25]))
+                              available_bytes=6 << 30, percent=25, trend=[25],
+                              breakdown=None, breakdown_trend=[None]))
         for info in ("MemTotal: 1 kB", "MemTotal: 1 kB\nMemAvailable: 2 kB",
                      "MemTotal: 0 kB\nMemAvailable: 0 kB"):
             self.write("proc/meminfo", info)
             self.assertIsNone(m.snapshot()["resources"]["memory"]["percent"])
         self.write("proc/meminfo", "MemTotal: 10 kB\nMemAvailable: 0 kB")
         self.assertEqual(m.snapshot()["resources"]["memory"]["percent"], 100)
+
+    def test_memory_composition(self):
+        m = monitor.Monitor(self.fs / "sys")
+        def sample(free=1024, available=4096, cache=4096, shared=1024, slab=1024):
+            self.write("proc/meminfo", f"MemTotal: 16384 kB\nMemFree: {free} kB\n"
+                       f"MemAvailable: {available} kB\nCached: {cache} kB\n"
+                       f"Shmem: {shared} kB\nBuffers: 512 kB\nSReclaimable: {slab} kB\n"
+                       "SwapCached: 7000 kB\nSwapTotal: 12345 kB\nKReclaimable: 8192 kB")
+            return m.snapshot()["resources"]["memory"]
+        first = sample()
+        expected = dict(regular_bytes=9728*1024, shared_bytes=1024*1024,
+                        buffers_bytes=512*1024, cache_bytes=4096*1024, free_bytes=1024*1024)
+        self.assertEqual(first["breakdown"], expected)
+        self.assertEqual(sum(expected.values()), first["total_bytes"])
+        self.assertEqual(first["percent"],75)
+        self.assertEqual(sample(available=12000)["breakdown"],expected)
+        self.assertIsNone(sample(cache=0,shared=3000)["breakdown"])
+        self.assertIsNone(sample(free=16000)["breakdown"])
+        self.assertEqual(sample()["breakdown_trend"],[expected,expected,None,None,expected])
+        for free in range(125):
+            row = sample(free=free)
+            self.assertEqual(sum(row["breakdown"].values()),row["total_bytes"])
+        self.assertEqual(len(row["breakdown_trend"]),120)
+        self.assertEqual(row["breakdown_trend"][0]["free_bytes"],5*1024)
+        self.assertEqual(row["breakdown_trend"][-1],row["breakdown"])
+
+    def test_zfs_arc_breakdown(self):
+        m = monitor.Monitor(self.fs / "sys")
+        self.write("proc/meminfo", "MemTotal: 67108864 kB\nMemFree: 8388608 kB\n"
+                   "MemAvailable: 16777216 kB\nCached: 10485760 kB\nShmem: 2097152 kB\n"
+                   "Buffers: 1048576 kB\nSReclaimable: 1048576 kB\n")
+        name = "proc/spl/kstat/zfs/arcstats"
+        header = ("16 1 0x01 135 6480 0 0\nname   type  data\nc 4 100\nc_min 4 20\n"
+                  "c_max 4 500\nl2_size 4 100000000000\ncompressed_size 4 900\n")
+        def sample():
+            return m.snapshot()["resources"]["memory"]
+        original = sample()
+        parts = original["breakdown"]
+        self.assertNotIn("arc_bytes", parts)
+        for amount in (12 * 2**30 + 17, 0, parts["regular_bytes"]):
+            self.write(name, header + f"  size\t 4    {amount}  \ndata_size 4 300\n")
+            row = sample()
+            self.assertEqual(row["breakdown"], dict(parts, arc_bytes=amount,
+                             regular_bytes=parts["regular_bytes"] - amount))
+            self.assertEqual(sum(row["breakdown"].values()), row["total_bytes"])
+            self.assertEqual(row["breakdown_trend"][-1], row["breakdown"])
+            for key in ("percent", "used_bytes", "available_bytes", "total_bytes"):
+                self.assertEqual(row[key], original[key])
+        for bad in ("", "size 4 -1", "size 4 NaN", "size 4 3.0", "size 4",
+                    "size 4 12 34", "size 4 10\nsize 4 20", "size 4 " + "9"*5000,
+                    "size 4 18446744073709551616", f"size 4 {parts['regular_bytes']+1}"):
+            self.write(name, header + bad)
+            self.assertEqual(sample()["breakdown"], parts)
+        (self.fs / name).unlink()
+        self.assertEqual(sample()["breakdown"], parts)
+        self.write(name, header + "size 4 4096")
+        recovered = sample()
+        self.assertEqual(recovered["breakdown"]["arc_bytes"], 4096)
+        self.assertEqual(recovered["breakdown_trend"][1]["arc_bytes"], 12 * 2**30 + 17)
+
+    def test_memory_components_missing(self):
+        m = monitor.Monitor(self.fs / "sys")
+        self.write("proc/meminfo","MemTotal: 1000 kB\nMemFree: 800 kB\nCached: 80 kB\n"
+                   "Shmem: 0 kB\nBuffers: 0 kB\nSReclaimable: 0 kB")
+        data=m.snapshot()["resources"]["memory"]
+        self.assertIsNone(data["percent"])
+        self.assertEqual(data["breakdown"]["regular_bytes"],120*1024)
+        self.write("proc/meminfo","MemTotal: 1000 kB\nMemAvailable: 600 kB\nCached: 900 kB")
+        data=m.snapshot()["resources"]["memory"]
+        self.assertIsNone(data["breakdown"])
+        self.assertIsNone(data["breakdown_trend"][-1])
+        self.assertEqual(data["percent"],40)
 
     def test_resource_history_and_unavailable(self):
         m = monitor.Monitor(self.fs / "sys")
@@ -364,24 +526,130 @@ esac""")
     def test_section_headings(self):
         html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
         self.assertEqual(re.findall(r"<h2>(.*?)</h2>", html),
-                         ["系统资源", "风扇转速", "温度传感器", "硬盘健康"])
+                         ["系统信息", "硬盘健康"])
         for name in ("fanCount", "tempCount", "diskCount", "kind+'Count'"):
             self.assertNotIn(name, html)
         self.assertIn('id="smartTime"', html)
 
-    def test_fan_grid(self):
+    def test_cpu_overview_and_auxiliary_row(self):
         html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
         css = "".join(html.split("<style>")[1].split("</style>")[0].split())
-        self.assertIn("#fans,#temps{grid-template-columns:repeat(2,minmax(0,1fr))}", css)
-        self.assertIn("#fans.tile:only-child,#fans.empty{grid-column:1/-1}", css)
+        self.assertIn(".summary-grid,#resources{grid-template-columns:repeat(2,minmax(0,1fr))}",css)
+        self.assertEqual(html.count('<div class="summary-panel">'),2)
+        self.assertIn('.overviewh3,.tile.label{font-size:15px;font-weight:700;line-height:1.55}',css)
+        self.assertIn('.overviewh3,.tile.label{font-size:13px}',css)
+        self.assertNotIn('cpu-edge-opacity',html)
+        self.assertIn('<h3>内存占用</h3>',html)
+        self.assertLess(html.index('id="cpuPlot"'),html.index('id="memoryPlot"'))
+        self.assertLess(html.index('id="memoryPlot"'),html.index('id="coreBody"'))
+        self.assertLess(html.index('id="cpuPlot"'),html.index('id="coreDetails"'))
+        self.assertLess(html.index('id="coreBody"'),html.index('id="resources"'))
+        self.assertEqual(html.count('id="cpuPlot"'),1)
+        self.assertIn('.overview.reading{display:block;min-width:0;height:var(--plot-height)',css)
+        self.assertIn('.stat-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))',css)
+        panel = html.split('<div class="overview">', 1)[1]
+        self.assertLess(panel.index('<h3>CPU信息</h3>'),panel.index('id="cpuNumbers"'))
+        self.assertLess(panel.index('id="cpuNumbers"'),panel.index('id="cpuPlot"'))
+
+    def test_memory_bar_layout(self):
+        html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
+        css = "".join(html.split("<style>")[1].split("</style>")[0].split())
+        self.assertLess(html.index('id="memoryPlot"'), html.index('id="memoryNumbers"'))
+        self.assertLess(html.index('id="memoryNumbers"'), html.index('id="memoryPercent"'))
+        self.assertIn(".memory-bar{height:26px;margin-top:12px;border-radius:0;overflow:hidden}", css)
+        self.assertIn(".memory-legend{display:flex;flex-wrap:wrap;justify-content:center;", css)
+        self.assertIn(".memory-legend.stat{flex:00calc(100%/3);align-items:center", css)
+        self.assertIn(".memory-legend.key{justify-content:center;", css)
+        self.assertIn(".memory-legend.value{display:flex;align-items:baseline;justify-content:center;", css)
+        self.assertIn(".memory-legend.key:before{width:9px;height:9px;border-radius:50%", css)
+        for selector in (":root{", ':root[data-theme="light"]{'):
+            theme = css.split(selector,1)[1].split("}",1)[0]
+            names = ["regular","shared","buffers","cache","arc","free"]
+            colors = [theme.split("--mem-"+k+":",1)[1].split(";",1)[0] for k in names]
+            self.assertEqual(len(set(colors)),6)
+
+    def test_compact_system_section(self):
+        html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
+        section = html.split("<section>",1)[1].split("</section>",1)[0]
+        self.assertEqual(section.count("<h2>"),1)
+        self.assertLess(section.index("<h2>系统信息</h2>"),section.index('<div class="grid summary-grid">'))
+        self.assertLess(section.index("<h3>CPU信息</h3>"),section.index('id="resources"'))
+        self.assertNotIn("系统资源</h2>",html)
+        self.assertIn("--inset:17px",html)
+        self.assertIn("flex-direction:column;gap:4px",html)
+        self.assertIn("--plot-height:80px",html)
+        self.assertIn("padding:7px var(--inset)",html)
+
+    def test_cpu_colors_and_legend(self):
+        html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
+        css = "".join(html.split("<style>")[1].split("</style>")[0].split())
+        swatches = ('usage','frequency','temperature','fan')
+        for mode, colors in [
+          (':root{', ['50baff','aa8bff','ffae68','3fe0b9']),
+          (':root[data-theme="light"]{',['1777cf','7953d4','da6525','00947b'])]:
+            theme = css.split(mode,1)[1].split('}',1)[0]
+            for name,color in zip(swatches,colors):
+                self.assertIn('--cpu-'+name+':#'+color+';',theme)
+        for key,name in zip(('cpu','frequency','package','fan'),swatches):
+            self.assertIn('.stat.'+key+'.key:before{background:var(--cpu-'+name+')}',css)
+
+
+    def test_card_titles_and_theme_alpha(self):
+        html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
+        css = "".join(html.split("<style>")[1].split("</style>")[0].split())
+        self.assertIn(".disksummary.cell:first-childstrong{font-weight:700}", css)
+        self.assertIn(".stat.key{display:flex;align-items:center;gap:7px;font-size:13px;font-weight:500}",css)
+        self.assertIn("h2{font-size:17px;font-weight:700}",css)
+        keys = ("usage", "frequency", "temperature", "fan", "sensor")
+        for root, values in [(":root{", (.70, .62, .64, .68, .64)),
+                             (':root[data-theme="light"]{', (.51, .41, .36, .45, .46))]:
+            theme = css.split(root,1)[1].split("}",1)[0]
+            for key, value in zip(keys, values):
+                self.assertAlmostEqual(float(theme.split("--"+key+"-alpha:",1)[1].split(";",1)[0]),value)
+                self.assertIn("var(--"+key+"-alpha)",html)
+            colors = dict(re.findall(r"--([a-z0-9-]+):(#[0-9a-f]{6})",theme))
+            self.assertEqual(colors["peach"], colors["cpu-temperature"])
+            self.assertEqual(colors["mint"], colors["cpu-fan"])
+
+    def test_cpu_plot_background(self):
+        html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
+        css = "".join(html.split("<style>")[1].split("</style>")[0].split())
+        dark = css.split(":root{",1)[1].split("}",1)[0]
+        light = css.split(':root[data-theme="light"]{',1)[1].split("}",1)[0]
+        self.assertIn("--cpu-bg:#273950;",dark)
+        self.assertIn("--cpu-bg:#f3f7fc;",light)
+        self.assertIn("--memory-bg:#0e192a;",dark)
+        self.assertIn(".memory-bar.empty,#memoryPlot.reading{background:var(--memory-bg,var(--cpu-bg))}",css)
+        self.assertIn("background:var(--cpu-bg)",css.split(".overview.reading{",1)[1].split("}",1)[0])
+        self.assertIn('.overview.readingsvg{height:100%;background:transparent;margin:0}',css)
+
+    def test_square_charts_and_rounded_cards(self):
+        html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
+        css = "".join(html.split("<style>")[1].split("</style>")[0].split())
+        self.assertNotIn("--plot-radius", css)
+        for selector in (".overview.reading{", ".readingsvg{display:block;", ".memory-bar{"):
+            rule = css.split(selector, 1)[1].split("}", 1)[0]
+            self.assertIn("border-radius:0;", rule)
+            self.assertIn("overflow:hidden", rule)
+        for selector, rule in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+            if any(key in selector for key in (".reading", ".memory-bar", "#memoryPlot")):
+                self.assertNotIn("clip-path:", rule)
+                for radius in re.findall(r"border-radius:([^;]+)", rule):
+                    self.assertEqual(radius, "0", selector)
+        self.assertIn(".summary-panel,.core-body{border:1pxsolidvar(--line);border-radius:12px;", css)
 
     def test_temperature_grid(self):
         html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
         css = "".join(html.split("<style>")[1].split("</style>")[0].split())
-        self.assertIn("#temps{grid-template-columns:repeat(2,minmax(0,1fr))}", css)
-        self.assertIn("@media(min-width:791px){#temps{grid-template-columns:repeat(4,minmax(0,1fr))}"
-                      "#temps>.tile:nth-child(-n+2){grid-column:span2}", css)
-        self.assertIn("@media(max-width:355px){#temps>.tile:nth-child(n+3){grid-column:1/-1}}", css)
+        self.assertIn("#temps{grid-template-columns:repeat(4,minmax(0,1fr))}",css)
+        self.assertIn("#temps{grid-template-columns:repeat(2,minmax(0,1fr))}",css)
+        self.assertIn('@media(max-width:355px){#temps{grid-template-columns:1fr}',css)
+        self.assertIn('id="coreDetails" aria-expanded="false" aria-controls="coreBody"',html)
+        self.assertIn('id="coreBody" hidden',html)
+        self.assertIn('查看详情',html)
+        self.assertIn('收起详情',html)
+        self.assertIn('grid-column:1/-1',css)
+        self.assertIn('#coreDetails[aria-expanded="true"].expand,#coreDetails[aria-expanded="false"].collapse{display:none}',css)
 
     def test_reading_layout(self):
         html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
@@ -399,13 +667,14 @@ esac""")
         self.assertIn("@media(max-width:790px)", css)
         self.assertIn(":root{--chart-height:56px;--value-height:38px}", css)
         self.assertIn("height:var(--chart-height);overflow:hidden", css)
-        self.assertIn("#fans.readingsvg,#temps.readingsvg{grid-area:3/1;margin:5px00}", css)
-        self.assertIn("#resources.tile{--value-gap:3px}#resources.sub{margin-top:0}", css)
+        self.assertIn("#temps.readingsvg{grid-area:3/1;margin:5px00}", css)
+        self.assertIn("#resources.readingsvg{grid-area:3/1;margin:5px0}", css)
 
     def test_borderless_trend_tint(self):
         html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
         css = "".join(html.split("<style>")[1].split("</style>")[0].split())
-        plot = css.split(".readingsvg{", 1)[1].split("}", 1)[0]
+        plot = "".join(re.search(r"^\.reading svg\{([^}]*)\}",html,re.M)[1].split())
+        self.assertIn(".overview.readingsvg{height:100%;background:transparent;margin:0}",css)
         self.assertIn("border-radius:0;", plot)
         self.assertIn(".tile,.disk{border:1pxsolidvar(--line);border-radius:12px;", css)
         self.assertIn("background-color:color-mix(insrgb,currentColorvar(--plot-tint),transparent);", plot)
@@ -492,50 +761,78 @@ syncTheme(String(ts("23:00:00")));check("dark");
         script = html.split("<script>")[1].split("</script>")[0].rsplit("refresh();", 1)[0]
         checks = """
 const assert=require('node:assert/strict');
-class Element {
+class Element{
   constructor(){this.children=[]}
   setAttribute(k,v){this[k]=v}
   append(e){this.children.push(e)}
   replaceChildren(){this.children=[]}
 }
-const box=new Element();
-const document={getElementById:()=>box,createElement:()=>new Element(),createElementNS:()=>new Element()};
-function render(cpu) {
-  resources({cpu:{trend:Object.freeze(cpu)},frequency:{trend:[3200,3400]},memory:{trend:[2,4]}});
-  for(const c of box.children){
-    assert.deepEqual(c.children.map(el=>el.className),['label','reading','sub']);
-    assert.equal(c.children[0].children.length,0);
-    assert.equal(c.children[1].children[0].children[0].textContent,'—');
-  }
-  const plots=box.children.map(c=>c.children[1].children[1]?.children[0]);
-  for(const plot of plots.slice(1))for(const path of plot.children)assert.ok(path.d.startsWith('M0.00 '));
-  return plots[0]?.children.map(p=>p.d);
+const elements={},document={getElementById:id=>elements[id]??=new Element(),
+  createElement:()=>new Element(),createElementNS:()=>new Element()};
+function render(cpu,frequency=[],pkg=[],fan=[]){
+  dashboard({cpu:{trend:Object.freeze(cpu)},frequency:{trend:frequency}},
+    [{chip:'coretemp',kind:'temp',label:'Package id 0',trend:pkg},
+     {chip:'ms03_it5571',kind:'fan',channel:'fan1',trend:fan}]);
+  return by('cpuPlot').children[0];
 }
-for(const points of [[],[null],[null,null],[null,0],[null,null,5]])assert.equal(render(points),undefined);
+function cpuEdge(values){
+  const svg=render(values);
+  return trendData.has(svg)?trendData.get(svg)[0].runs.map(r=>r.d).join(''):undefined;
+}
+for(const values of [[],[null],[null,null],[null,0],[null,null,5]])assert.equal(cpuEdge(values),undefined);
 for(let size=2;size<=120;size++){
-  const values=Array.from({length:size},(_,i)=>i%17);
-  const expected=render(values);
-  for(const d of expected)assert.ok(d.startsWith('M0.00 '));
-  assert.deepEqual(render([null,...values]),expected);
-  assert.deepEqual(render([null,null,...values]),expected);
+  const v=Array.from({length:size},(_,i)=>i%17),expected=cpuEdge(v);
+  assert.ok(expected.startsWith('M0.00 '));
+  assert.equal(cpuEdge([null,...v]),expected);
+  assert.equal(cpuEdge([null,null,...v]),expected);
 }
-const [area,line]=render([null,0,25,null,50,25,null]);
-assert.equal(line,'M0.00 42.00L28.00 31.50M84.00 21.00L112.00 31.50');
-assert.equal(area,'M0.00 42.00L28.00 31.50V42H0.00ZM84.00 21.00L112.00 31.50V42H84.00Z');
-assert.equal(render([null,0,50,100])[1],'M0.00 42.00L70.00 21.00L140.00 0.00');
-assert.equal(render([10,10])[1],'M0.00 37.80L140.00 37.80');
-assert.equal(render([9,10,11])[1],'M0.00 38.22L70.00 37.80L140.00 37.38');
-const resourceLine=i=>box.children[i].children[1].children[1].children[0].children[1].d;
-assert.equal(resourceLine(1),'M0.00 13.40L140.00 11.62');
-assert.equal(resourceLine(2),'M0.00 41.16L140.00 40.32');
-resources({frequency:{trend:[0,2350,4700]}});
-assert.equal(resourceLine(1),'M0.00 42.00L70.00 21.00L140.00 0.00');
-resources({frequency:{trend:[1175,1175]}});
-assert.equal(resourceLine(1),'M0.00 31.50L140.00 31.50');
-for(const values of [[0,50,100],[67.4,67.4],[67.3,67.4,67.5],[25,null,75]]){
-  resources({cpu:{trend:values},memory:{trend:values}});
-  assert.equal(resourceLine(2),resourceLine(0));
+assert.equal(cpuEdge([null,0,25,null,50,25,null]),'M0.00 42.00L28.00 31.50M84.00 21.00L112.00 31.50');
+const svg=render([0,50,100],[0,2350,4700],[0,50,100],[0,4000,8000]);
+const [definitions,areas]=svg.children;
+assert.equal(svg.children.length,2);
+const colors=['var(--cpu-frequency)','var(--cpu-temperature)','var(--cpu-fan)','var(--cpu-usage)'];
+assert.equal(definitions.children.length,4);
+assert.deepEqual(areas.children.map(p=>p.fill),colors);
+assert(areas.children.every(p=>p.stroke===undefined));
+assert.deepEqual(areas.children.map(p=>p.opacity),['var(--frequency-alpha)','var(--temperature-alpha)','var(--fan-alpha)','var(--usage-alpha)']);
+assert.equal(areas.children.length,4);
+const fade=[[.04,.62,.62],[.80,.46,.38],[.26,.16,.58],[.02,.02,.02]];
+for(const [i,mask] of definitions.children.entries()){
+  assert.deepEqual(mask.children.slice(1).map(p=>Number(p.opacity)),fade[i]);
+  assert.equal(mask.maskUnits,'userSpaceOnUse');
+  assert.equal(mask.children[0].fill,'white');
+  assert.equal(areas.children[i].mask,'url(#'+mask.id+')');
+  assert.equal(areas.children[i].d,'M0.00 42.00L70.00 21.00L140.00 0.00V42H0.00Z');
 }
+const mixed=render([null,30,40,50],[1700,2700,3700,4700],[40,52],[2200]);
+const data=trendData.get(mixed);
+assert.deepEqual(data.map(s=>s.history),[[30,40,50],[2.7,3.7,4.7],[null,40,52],[null,null,2200]]);
+assert.equal(trendData.get(mixed)[2].runs.map(run=>run.d).join(''),'M70.00 25.20L140.00 20.16');
+assert.equal(trendData.get(mixed)[0].runs.map(run=>run.d).join(''),'M0.00 29.40L70.00 25.20L140.00 21.00');
+// Zero is a valid usage value, including the first measured interval.
+for(let n=3;n<=120;n++){
+  const ticks=Array.from({length:n},(_,i)=>i);
+  const warming=[null,...ticks.slice(0,-1)];
+  const initial=render(warming,ticks.map(i=>i*10),ticks,ticks.map(i=>1000+i));
+  const lines=initial.children[1].children;
+  assert(lines.every(line=>line.d.startsWith('M0.00 ')));
+  assert.deepEqual(trendData.get(initial).map(s=>s.history.length),Array(4).fill(n-1));
+  assert.deepEqual(trendData.get(initial).map(s=>s.history[0]),[0,.01,1,1001]);
+  assert.deepEqual(trendData.get(initial).map(s=>s.history.at(-1)),[n-2,(n-1)/100,n-1,n+999]);
+}
+const gap=render([null,20,null,30],[1100,1200,1300,1400],[30,31,32,33],[12,13,14,15]);
+assert.deepEqual(trendData.get(gap).map(s=>s.history),[[20,null,30],[1.2,1.3,1.4],[31,32,33],[13,14,15]]);
+assert.equal(trendData.get(gap)[0].runs.map(run=>run.d).join(''),'M0.00 33.60M140.00 29.40');
+for(const noCpu of [[],[null,null,null],[null,null,5],[8,9]]){
+  const available=render(noCpu,[2000,2100,2200]);
+  assert.deepEqual(trendData.get(available)[1].history,[2,2.1,2.2]);
+}
+const above=render([100,125],[1175,5100],[-5,110],[0,8300]);
+assert.deepEqual(trendData.get(above).map(item=>item.heights),[[0,0],[.75,0],[1,0],[1,0]]);
+const alone=render([],[1175,1175]);
+assert.equal(trendData.get(alone)[1].runs.map(run=>run.d).join(''),'M0.00 31.50L140.00 31.50');
+assert.equal(alone.children[0].children[0].children.length,1);
+assert.equal(trendData.get(alone)[2].runs.map(run=>run.d).join(''),'');
 """
         subprocess.run(["node", "-"], input=script+checks, text=True, check=True, timeout=10)
 
@@ -543,7 +840,7 @@ for(const values of [[0,50,100],[67.4,67.4],[67.3,67.4,67.5],[25,null,75]]){
     def test_hover_readings(self):
         html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
         script = html.split("<script>")[1].split("</script>")[0].rsplit("refresh();", 1)[0]
-        checks = """
+        checks = r"""
 const assert=require('node:assert/strict');
 class Element {
   constructor(){this.children=[];this.style={};this.events={}}
@@ -569,88 +866,182 @@ function move(svg,x,y=100,bounds=rect){
   document.events.pointermove({target:svg,clientX:x,clientY:y,pointerType:'mouse'});
 }
 watchTrends();
-const data={cpu:{trend:[null,0,25,null,75,100],percent:100},
-  frequency:{trend:[1000,3250,4700]},memory:{trend:[20,67.4,90]}};
-resources(data);
-const cpu=chart('resources');
+const summary=()=>by('cpuPlot').children[0];
+const temp={chip:'coretemp',kind:'temp',channel:'temp1',label:'Package id 0',value:107.5,trend:[-5,50,107.5]};
+const fan={kind:'fan',chip:'ms03_it5571',channel:'fan1',trend:[0,4000,8200],value:8200};
+const ssd={...fan,channel:'fan3',value:3000,trend:[0,2510,3000]};
+const data={cpu:{trend:[null,0,25,100],percent:100},frequency:{avg_mhz:5100,trend:[700,1000,2350,5100]},
+  memory:{trend:[20,67.4,90],percent:90}};
+dashboard(data,[fan,ssd,temp]);
+const cpu=summary();
 move(cpu,10);
-assert.equal(tip.textContent,'0.0%');
 assert.equal(guide.hidden,false);
 assert.equal(dot.hidden,false);
 assert.equal(dot.style.top,'56px');
 assert.equal(guide.style.left,'10px');
 assert.equal(parseFloat(tip.style.left)+10,8);
-move(cpu,60);
-assert.equal(guide.style.left,'85px');
-assert.equal(tip.textContent,'25.0%');
-assert.equal(dot.style.top,'42px');
-assert.equal(dot.style.color??guide.style.color,ink.blue);
+assert.equal(tip.textContent,'占用 0.0%\n频率 1.00 GHz\n温度 -5 °C\n风扇 0 RPM');
 move(cpu,160);
-assert.equal(tip.textContent,'无数据');
-assert.equal(dot.hidden,true);
+assert.equal(guide.style.left,'160px');
+assert.equal(dot.hidden,false);
+assert.equal(dot.style.top,'42px');
+assert.equal(dot.style.color,'var(--cpu-usage)');
+assert.equal(tip.textContent,'占用 25.0%\n频率 2.35 GHz\n温度 50 °C\n风扇 '+number(4000,' RPM'));
+for(const [id,color] of [['frequencyDot','var(--cpu-frequency)'],['packageDot','var(--cpu-temperature)'],['fanDot','var(--cpu-fan)']]){
+  assert.equal(by(id).hidden,false);
+  assert.equal(by(id).style.top,'28px');
+  assert.equal(by(id).style.color,color);
+}
 move(cpu,310);
-assert.equal(tip.textContent,'100.0%');
-assert.equal(dot.style.top,'0px');
+for(const id of ['trendDot','frequencyDot','packageDot','fanDot'])assert.equal(by(id).style.top,'0px');
+assert.equal(tip.textContent,'占用 100.0%\n频率 5.10 GHz\n温度 107.5 °C\n风扇 '+number(8200,' RPM'));
 assert.equal(parseFloat(tip.style.left)+310+tip.offsetWidth,312);
-assert.equal(by('resources').children[0].children[1].children[0].children[0].textContent,'100.0');
-move(chart('resources',1),160);
-assert.equal(tip.textContent,'3.25 GHz');
-assert.ok(Math.abs(parseFloat(dot.style.top)-56*(1-3.25/4.7))<1e-6);
-move(chart('resources',2),160);
+move(by('memoryPlot').children[0],160);
 assert.equal(tip.textContent,'67.4%');
 assert.ok(Math.abs(parseFloat(dot.style.top)-56*(1-0.674))<1e-6);
-sensors([{kind:'fan',chip:'ms03_it5571',channel:'fan3',trend:[0,2510,3000],value:3000}],'fan');
-move(chart('fans'),160);
+for(const id of ['frequencyDot','packageDot','fanDot'])assert.equal(by(id).hidden,true);
+move(chart('resources',1),160);
 assert.equal(tip.textContent,number(2510,' RPM'));
 assert.ok(Math.abs(parseFloat(dot.style.top)-56*(1-2510/8000))<1e-6);
-// Samples outside the plot still have their true value in both readouts.
-resources({frequency:{avg_mhz:5100,trend:[2350,null,5100]}});
-move(chart('resources',1),10);
-assert.equal(tip.textContent,'2.35 GHz');assert.equal(dot.style.top,'28px');
-move(chart('resources',1),160);
-assert.equal(tip.textContent,'无数据');assert.equal(dot.hidden,true);
-move(chart('resources',1),310);
-assert.equal(tip.textContent,'5.10 GHz');assert.equal(dot.style.top,'0px');
-assert.equal(by('resources').children[1].children[1].children[0].children[0].textContent,'5.10');
-sensors(['fan1','fan3'].map(channel=>({kind:'fan',chip:'ms03_it5571',channel,
-  trend:[0,4000,8000,8200],value:8200})),'fan');
-for(let n=0;n<2;n++){
-  const fan=chart('fans',n);
-  for(const [x,rpm,y] of [[10,0,56],[110,4000,28],[210,8000,0],[310,8200,0]]){
-    move(fan,x);
-    assert.equal(tip.textContent,number(rpm,' RPM'));assert.equal(dot.style.top,y+'px');
-  }
-  assert.equal(by('fans').children[n].children[1].children[0].children[0].textContent,number(8200));
-}
-const temp={chip:'coretemp',kind:'temp',channel:'temp1',label:'Package id 0',value:107.5,trend:[-5,50,107.5]};
-sensors([temp],'temp');
-const hot=chart('temps',1);
-move(hot,10);assert.equal(tip.textContent,'-5 °C');assert.equal(dot.style.top,'56px');
-move(hot,160);assert.equal(tip.textContent,'50 °C');assert.equal(dot.style.top,'28px');
-move(hot,310,20,{...rect,top:2,bottom:40,height:38});
-assert.equal(guide.style.height,'38px');
-assert.equal(tip.textContent,'107.5 °C');assert.equal(dot.style.top,'0px');
-assert.ok(parseFloat(tip.style.top)>0);
-move(cpu,85);
-const old=cpu;
-resources({cpu:{trend:[0,33.3,64,80,90],percent:90}});
-target=chart('resources');target.rect=rect;
-assert.notEqual(old,target);
+dashboard({cpu:{trend:[null,12,null,24]},frequency:{trend:[1000,1800,2100,2400]}},[]);
+move(summary(),160);
+assert.equal(dot.hidden,true);
+assert.ok(tip.textContent.startsWith('占用 无数据\n频率 2.10 GHz'));
+dashboard({cpu:{percent:0,trend:[0,33.3,66]}},[]);
+move(cpu,160);
+target=summary();target.rect=rect;
 restoreTrend();
-assert.equal(tip.textContent,'33.3%');
+assert.ok(tip.textContent.startsWith('占用 33.3%'));
+assert.ok(tip.textContent.endsWith('风扇 无数据'));
 assert.equal(guide.hidden,false);
 target=null;
 window.events.scroll();assert.equal(guide.hidden,true);
-for(const [dispatcher,key] of [[window,'blur'],[document,'pointerleave'],[document,'pointercancel'],[document,'keydown']]){
-  move(hot,160);assert.equal(guide.hidden,false);
+for(const [dispatcher,key] of [[window,'blur'],[document,'pointerleave'],[document,'pointercancel'],[document,'keydown'],[by('coreDetails'),'click']]){
+  move(cpu,160);assert.equal(guide.hidden,false);
   dispatcher.events[key]({key:'Escape'});assert.equal(guide.hidden,true);
 }
-move(hot,160);move(new Element(),160);assert.equal(guide.hidden,true);
+move(cpu,160);move(new Element(),160);assert.equal(guide.hidden,true);
+const core={...temp,label:'Core 12',value:52,trend:[42,null,50,52],
+            freq_mhz:4900,freq_trend_mhz:[2350,4700,null,4900]};
+dashboard(data,[temp,core,ssd]);
+const overlay=chart('temps',0),speedDot=by('frequencyDot');
+assert.equal(by('coreLegend').hidden,false);
+assert.equal(by('temps').children[0].children[0].textContent,'P-Core 4');
+assert.equal(by('temps').children[0].children[1].children[0].children[2].textContent,'4.90');
+assert.equal(overlay.children.length,2);
+for(const [i,layer] of overlay.children.entries()){
+  assert.equal(layer.opacity,'var(--sensor-alpha)');
+  const [fill,edge]=layer.children;
+  assert.equal(fill.fill,['var(--core-freq)',ink.pink][i]);
+  assert.equal(edge.stroke,fill.fill);
+  assert.equal(edge['stroke-width'],'1.2');
+  for(const path of [fill,edge]){
+    for(const k of ['opacity','fill-opacity','stroke-opacity'])assert.equal(path[k],undefined);
+  }
+}
+assert.equal(overlay.children[0].children[0].d,'M0.00 21.00L46.67 0.00V42H0.00ZM140.00 0.00V42H140.00Z');
+assert.equal(overlay.children[0].children[1].d,'M0.00 21.00L46.67 0.00M140.00 0.00');
+assert.deepEqual(trendData.get(overlay)[1].history,[2.35,4.7,null,4.9]);
+for(const [x,t,missing,speedY] of [[10,'温度 42 °C · 频率 2.35 GHz',false,28],
+    [110,'温度 无数据 · 频率 4.70 GHz',true,0],[210,'温度 50 °C · 频率 无数据',false,null],
+    [310,'温度 52 °C · 频率 4.90 GHz',false,0]]){
+  move(overlay,x);assert.equal(tip.textContent,t);assert.equal(dot.hidden,missing);
+  assert.equal(speedDot.hidden,speedY===null);
+  if(speedY!==null)assert.equal(speedDot.style.top,speedY+'px');
+}
+move(chart('resources',1),160);
+assert.equal(speedDot.hidden,true);
+dashboard({},[{...core,trend:[null,null],freq_trend_mhz:[1000,1400]}]);
+move(chart('temps'),310);
+assert.equal(tip.textContent,'温度 无数据 · 频率 1.40 GHz');
+dashboard({},[{...core,freq_mhz:null,freq_trend_mhz:[null,null,null,null]}]);
+move(chart('temps'),310);
+assert.equal(tip.textContent,'温度 52 °C · 频率 无数据');
+assert.equal(by('temps').children[0].children[1].children[0].children[2].textContent,'—');
+dashboard({},[temp]);assert.equal(by('coreLegend').hidden,true);
+const sample=(r,s,b,c,f)=>({regular_bytes:r*2**20,shared_bytes:s*2**20,buffers_bytes:b*2**20,
+  cache_bytes:c*2**20,free_bytes:f*2**20});
+const a=sample(400,100,50,200,250),b=sample(500,100,10,190,200);
+const arc={...a,regular_bytes:280*2**20,arc_bytes:120*2**20};
+const zeroArc={...a,arc_bytes:0};
+const memoryBox=by('memoryPlot'), legend=by('memoryNumbers');
+const legendText=()=>legend.children.map(e=>e.children[0].textContent);
+const values=()=>legend.children.map(e=>e.children[1].children.map(k=>k.textContent).join(' '));
+function checkBar(keys,shares){
+  const bar=memoryBox.children[0];
+  assert.equal(memoryBox.className,'memory-bar');
+  assert.equal(bar.viewBox,'0 0 100 1');
+  assert.equal(bar.role,'img');
+  assert.equal(bar.children.length,keys.length);
+  assert.equal(trendData.has(bar),false);
+  let x=0;
+  for(const [i,part] of bar.children.entries()){
+    assert.equal(part.fill,'var(--mem-'+keys[i]+')');
+    assert.equal(+part.x,x);
+    assert.equal(+part.width,shares[i]);
+    assert.equal(+part.height,1);
+    assert.equal(part.stroke,undefined);
+    assert.ok(part.children[0].textContent.endsWith(shares[i].toFixed(1)+'%'));
+    assert.ok(bar['aria-label'].includes(part.children[0].textContent));
+    x+=+part.width;
+  }
+  assert.equal(x,100);
+}
+const plainKeys=['regular','shared','buffers','cache','free'];
+const arcKeys=['regular','shared','buffers','cache','arc','free'];
+dashboard({memory:{breakdown:a,percent:58,total_bytes:1000*2**20,used_bytes:580*2**20,
+  available_bytes:420*2**20}},[]);
+assert.deepEqual(legendText(),['常规','共享','缓冲','缓存','空闲']);
+assert.deepEqual(values(),['400 MiB','100 MiB','50 MiB','200 MiB','250 MiB']);
+assert.equal(by('memoryMeta').textContent,'可用 0.41 GiB');
+assert.equal(by('memoryPercent').textContent,'占用率 58.0%');
+checkBar(plainKeys,[40,10,5,20,25]);
+assert.match(legend.children[4].title,/空闲 250 MiB · 25.0%/);
+assert.match(legend.children[4].title,/MemFree/);
+assert.deepEqual(capacity(2**30),{value:'1.00',unit:'GiB'});
+assert.deepEqual(capacity(0),{value:'0',unit:'B'});
+assert.equal(memorySample({...a,free_bytes:-1}),null);
+assert.equal(memorySample({...a,shared_bytes:null}),null);
+assert.equal(memorySample(sample(0,0,0,0,0)),null);
+assert.equal(memorySample({...a,arc_bytes:-1}),null);
+memoryPanel({breakdown:arc,breakdown_trend:[a,b,null],percent:58});
+assert.deepEqual(legendText(),['常规','共享','缓冲','缓存','ZFS ARC','空闲']);
+assert.deepEqual(values(),['280 MiB','100 MiB','50 MiB','200 MiB','120 MiB','250 MiB']);
+checkBar(arcKeys,[28,10,5,20,12,25]);
+assert.match(legend.children[4].title,/ZFS ARC 120 MiB · 12.0%/);
+assert.equal(by('memoryPercent').textContent,'占用率 58.0%');
+memoryPanel({breakdown:zeroArc});
+assert.equal(values()[4],'0 B');
+checkBar(plainKeys,[40,10,5,20,25]);
+memoryPanel({breakdown:a,breakdown_trend:[arc,arc,a]});
+assert.equal(values()[4],'—');
+assert.equal(values()[5],'250 MiB');
+checkBar(plainKeys,[40,10,5,20,25]);
+memoryPanel({breakdown:null,breakdown_trend:[arc,null],trend:[10,20]});
+assert.equal(memoryBox.children[0].textContent,'暂无内存分项数据');
+assert.deepEqual(values(),Array(6).fill('—'));
+memoryPanel({breakdown:b,breakdown_trend:[a,b]});
+assert.equal(legend.children.length,5);
+checkBar(plainKeys,[50,10,1,19,20]);
+assert.doesNotMatch(memoryBox.children[0]['aria-label'],/ARC/);
+memoryPanel({breakdown:sample(0,0,0,0,250)});
+checkBar(['free'],[100]);
+memoryPanel({breakdown:sample(250,0,0,0,0)});
+checkBar(['regular'],[100]);
+by('coreBody').hidden=true;
+by('coreDetails').events.click();
+assert.equal(by('coreDetails')['aria-expanded'],'true');
+assert.equal(by('coreBody').hidden,false);
+dashboard(data,[fan,ssd,temp]);
+assert.equal(by('coreBody').hidden,false);
+by('coreDetails').events.click();
+assert.equal(by('coreBody').hidden,true);
+assert.equal(by('coreDetails')['aria-expanded'],'false');
 const all=Array.from({length:120},(_,i)=>i%101);
-resources({cpu:{trend:all}});
+dashboard({cpu:{trend:all}},[]);
 for(let i=0;i<120;i++){
-  move(chart('resources'),10+300*i/119);
-  assert.equal(tip.textContent,all[i].toFixed(1)+'%');
+  move(summary(),10+300*i/119);
+  assert.equal(tip.textContent.split('\n')[0],'占用 '+all[i].toFixed(1)+'%');
 }
 """
         subprocess.run(["node", "-"], input=script+checks, text=True, check=True, timeout=10)
@@ -670,9 +1061,17 @@ for(let i=0;i<120;i++){
         for i, theme in enumerate(themes):
             palette = dict(re.findall(r"--([a-z0-9-]+):(#[0-9a-f]{6})", theme))
             self.assertEqual(len({palette[k] for k in inks}), 7)
-            for k in inks + ["fg","muted","ok","warn","crit"]:
-                a,b = sorted([luminance(palette[k]), luminance(palette["bg2"])])
-                self.assertGreaterEqual((b+0.05)/(a+0.05), 3.0 if i and k in inks else 4.5, k)
+            def contrast(fg,bg):
+                a,b = sorted([luminance(palette[fg]), luminance(palette[bg])])
+                return (b+.05)/(a+.05)
+            for key in ["fg","muted","ok","warn","crit","core-freq"]:
+                for bg in ("bg","bg2","bg3","tip"):
+                    self.assertGreaterEqual(contrast(key,bg),4.5,(key,bg))
+            for key in inks:
+                self.assertGreaterEqual(contrast(key,"bg2"),3.0 if i else 4.5,key)
+            for key in ("cpu-usage","cpu-frequency","cpu-temperature","cpu-fan",
+                        "mem-regular","mem-shared","mem-buffers","mem-cache","mem-arc","mem-free-dot"):
+                self.assertGreaterEqual(contrast(key,"bg2"),3.0 if i else 4.5,key)
 
     @unittest.skipUnless(shutil.which("node"), "Node.js runs the dashboard check at release time")
     def test_dashboard(self):
@@ -692,44 +1091,68 @@ class Element {
 const page={};
 const document={createElement:()=>new Element(),createElementNS:()=>new Element(),
     getElementById:id=>page[id]??=new Element()};
-const cards=()=>by('resources').children;
+const top=()=>by('cpuNumbers').children;
+const labels=id=>by(id).children.map(c=>c.children[0].textContent);
+const values=()=>top().map(c=>c.children[1].children[0].textContent);
 const pathsOf=svg=>{
   assert.equal(svg.children.length,1);
   const layer=svg.children[0];
-  assert.equal(Number(layer.opacity),0.42);
+  assert.equal(layer.opacity,'var(--sensor-alpha)');
   assert.equal(layer.children.length,2);
   return layer.children;
 };
 const topEdge=card=>pathsOf(card.children[1].children[1])[1].d;
-const readings=()=>cards().map(c=>c.children[1].children[0].children[0].textContent);
-resources();
-assert.deepEqual(readings(),['—','—','—']);
-resources({cpu:{warming_up:true}});
-assert.equal(cards()[0].children[2].textContent,'等待下一次采样');
-resources({cpu:{percent:0,logical_cpus:16,trend:[25,null,0]},
-           frequency:{avg_mhz:3250,min_mhz:800,max_mhz:5100,trend:[3000,3250]},
-           memory:{percent:25,total_bytes:8*2**30,used_bytes:2*2**30,trend:[25,25]}});
-assert.deepEqual(readings(),['0.0','3.25','25.0']);
-assert.match(cards()[0].children[2].textContent,/16 个逻辑 CPU/);
-assert.match(cards()[1].children[2].textContent,/0.80–5.10 GHz/);
-assert.equal(cards()[2].children[2].textContent,'已用 2.00 / 8.00 GiB');
-assert.equal(topEdge(cards()[2]),'M0.00 31.50L140.00 31.50');
-const stroke=row=>{
-  assert.equal(row.className,'reading');
-  const [area,edge]=pathsOf(row.children[1]);
-  // The two shapes must share a single opacity to avoid a darker seam.
-  for(const path of [area,edge]){
-    for(const attr of ['opacity','fill-opacity','stroke-opacity'])assert.equal(path[attr],undefined);
-  }
-  assert.equal(edge['stroke-width'],'1.2');
-  assert.equal(area.fill,edge.stroke);
-  assert.equal(row.children[1].color,area.fill);
-  assert.equal(edge.fill,'none');
-  assert.equal(edge['vector-effect'],'non-scaling-stroke');
-  assert.equal(area.stroke,undefined);
-  return edge.stroke;
+const fan=n=>({kind:'fan',chip:'ms03_it5571',channel:'fan'+n,label:'PTWSA TACH'+n,value:1300,trend:[1320,1300]});
+const temp=(chip,n,label)=>({kind:'temp',chip,channel:'temp'+n,label,value:51,trend:[50,51]});
+const ec=n=>temp('ms03_it5571',n,'EC '+n);
+const core=(id,n)=>temp('coretemp',n,'Core '+id);
+const acpi=temp('acpitz',1,'temp1'),pkg=temp('coretemp',1,'Package id 0');
+const gpu=temp('xe',1,'GPU');
+const sources=[{...fan(3),value:2510},{...fan(2),value:1750},{...fan(1),label:'fan1',value:2103},pkg,acpi];
+const r={cpu:{percent:0,logical_cpus:16,trend:[25,null,0]},
+  frequency:{avg_mhz:3250,min_mhz:800,max_mhz:5100,trend:[3000,3250]},
+  memory:{percent:25,total_bytes:8*2**30,used_bytes:2*2**30,trend:[25,25]}};
+dashboard();
+assert.deepEqual(values(),['—','—','—','—']);
+assert.equal(by('cpuPlot').children[0].className,'empty');
+dashboard({cpu:{warming_up:true}},[fan(2),ec(1)]);
+assert.equal(top()[0].title,'等待下一次采样');
+assert.equal(top()[3].title,'未检测到');
+assert.equal(by('resources').children[0].children[1].children[0].children[0].textContent,'—');
+assert.equal(by('temps').children[0].className,'empty');
+assert.equal(by('otherTemps').children.length,0);
+const disclosure=by('coreBody');
+disclosure.hidden=false;
+dashboard(r,sources);
+assert.deepEqual(labels('cpuNumbers'),['占用','频率','温度','风扇']);
+assert.deepEqual(labels('resources'),['ACPI 温度','SSD 风扇']);
+assert.equal(by('coreBody'),disclosure);
+assert.equal(disclosure.hidden,false);
+assert.deepEqual(values(),['0.0','3.25','51',number(2103)]);
+assert.match(by('cpuMeta').textContent,/16 个逻辑 CPU/);
+assert.match(by('frequencyRange').textContent,/0.80–5.10 GHz/);
+const [board,ssd]=by('resources').children;
+assert.equal(by('memoryTotal').textContent,'已用 2.00 / 8.00 GiB');
+assert.equal(pathsOf(by('memoryPlot').children[0])[1].d,'M0.00 31.50L140.00 31.50');
+assert.equal(topEdge(ssd),'M0.00 35.07L140.00 35.18');
+assert.equal(topEdge(board),'M0.00 21.00L140.00 20.58');
+assert.equal(ssd.children[1].children[0].children[0].textContent,number(2510));
+assert.equal(sources[0].label,'PTWSA TACH3');
+const overview=by('cpuPlot').children[0];
+assert.deepEqual(trendData.get(overview).map(s=>s.color),['var(--cpu-usage)','var(--cpu-frequency)','var(--cpu-temperature)','var(--cpu-fan)']);
+assert.match(overview.children[1].children[3].d,/^M[^L]+ZM/);
+const stroke=card=>{
+ const row=card.children[1];
+ const [area,edge]=pathsOf(row.children[1]);
+ for(const p of [area,edge])for(const k of ['opacity','fill-opacity','stroke-opacity'])assert.equal(p[k],undefined);
+ assert.equal(edge['stroke-width'],'1.2');
+ assert.equal(area.fill,edge.stroke);
+ assert.equal(row.children[1].color,area.fill);
+ assert.equal(edge.fill,'none');
+ assert.equal(edge['vector-effect'],'non-scaling-stroke');
+ return edge.stroke;
 };
-assert.match(topEdge(cards()[0]),/^M[^L]+M/);
+assert.deepEqual([board,ssd].map(stroke),[ink.peach,ink.mint]);
 function plot(values,unit='%'){
   const box=new Element();
   trend(box,values,ink.mint,unit);
@@ -745,112 +1168,39 @@ assert.equal(pathsOf(plot([2500,2500],'RPM'))[0].d,'M0.00 28.88L140.00 28.88V42H
 const gaps=plot([null,15,20,NaN,null,Infinity,15,10,null]);
 assert.equal(pathsOf(gaps)[0].d,'M17.50 35.70L35.00 33.60V42H17.50ZM105.00 35.70L122.50 37.80V42H105.00Z');
 assert.equal((pathsOf(plot(Array(120).fill(42)))[1].d.match(/L/g)||[]).length,119);
-const resourceStrokes=cards().map(card=>stroke(card.children[1]));
-const sensorCount=id=>by(id).children.filter(c=>c.className==='tile').length;
-const sensorStrokes=id=>by(id).children.map(card=>{
-  assert.deepEqual(card.children.map(c=>c.className),['label','reading']);
-  const [title,row]=card.children;
-  assert.equal(title.childElementCount,0);
-  assert.doesNotMatch(title.textContent,/^(coretemp|acpitz|ms03_it5571|fan[0-9]+|temp[0-9]+)$/);
-  return stroke(row);
-});
-const fan=n=>({kind:'fan',chip:'ms03_it5571',channel:'fan'+n,label:'PTWSA TACH'+n,
-               value:1300,trend:[1320,1300]});
-sensors([fan(1),fan(2),fan(3)],'fan');
-const fans=sensorStrokes('fans');
-assert.deepEqual(fans,[ink.mint,ink.mint]);
-for(const card of by('fans').children)assert.equal(topEdge(card),'M0.00 35.07L140.00 35.18');
-assert.equal(sensorCount('fans'),2);
-const fanLabels=()=>by('fans').children.map(c=>c.children[0].textContent);
-const rpm=()=>by('fans').children.map(c=>c.children[1].children[0].children[0].textContent);
-assert.deepEqual(fanLabels(),['CPU风扇','SSD风扇']);
-const rev=[{...fan(3),value:2510},{...fan(2),value:1750},{...fan(1),label:'fan1',value:2103}];
-sensors(rev,'fan');
-assert.deepEqual(fanLabels(),['CPU风扇','SSD风扇']);
-assert.deepEqual(rpm(),[number(2103),number(2510)]);
-assert.deepEqual(sensorStrokes('fans'),fans);
-assert.equal(rev[0].label,'PTWSA TACH3');
-sensors([fan(2)],'fan');
-assert.equal(sensorCount('fans'),0);
-assert.equal(by('fans').children[0].className,'empty');
-sensors([{...fan(3),value:null}],'fan');
-assert.deepEqual(fanLabels(),['SSD风扇']);
-assert.deepEqual(rpm(),['—']);
-assert.equal(by('fans').children[0].children[1].children[0].children[1].textContent,'读取失败');
-const temp=(chip,n,label)=>({kind:'temp',chip,channel:'temp'+n,label,value:51});
-const ec=n=>temp('ms03_it5571',n,'EC '+n);
-const core=(id,n)=>temp('coretemp',n,'Core '+id);
-const acpi=temp('acpitz',1,'temp1'),pkg=temp('coretemp',1,'Package id 0');
-const probes=[acpi,pkg,...Array.from({length:18},(_,i)=>core(i*2,i+2))]
-             .map(s=>({...s,trend:[50,51]}));
-sensors(probes,'temp');
-const [board,pack,...cores]=sensorStrokes('temps');
-for(const c of by('temps').children){
-  assert.equal(topEdge(c),'M0.00 21.00L140.00 20.58');
-}
-assert.equal(probes[0].label,'temp1');
-assert.equal(probes[1].label,'Package id 0');
-assert.equal(by('temps').children[1].children[0].textContent,'CPU Package');
-assert.equal(probes[14].channel,'temp14');
-assert.equal(by('temps').children[14].children[0].textContent,'Core 24');
-assert.deepEqual(resourceStrokes,[ink.blue,ink.gold,ink.violet]);
-assert.deepEqual([board,pack],[ink.peach,ink.peach]);
-assert.deepEqual(cores,Array(18).fill(ink.pink));
-assert.equal(new Set([...resourceStrokes,fans[0],board,cores[0]]).size,6);
-sensors([...probes].reverse(),'temp');
-assert.deepEqual(sensorStrokes('temps'),[board,pack,...cores]);
-for(const missing of [0,1]){
-  sensors(probes.filter((_,i)=>i!==missing),'temp');
-  const tiles=by('temps').children;
-  assert.equal(tiles[missing].className,'tile absent');
-  assert.equal(tiles[1].children[0].textContent,'CPU Package');
-  assert.equal(stroke(tiles[1-missing].children[1]),ink.peach);
-  assert.deepEqual(tiles.slice(2).map(c=>stroke(c.children[1])),cores);
-}
-const gpu={...temp('xe',1,'GPU'),trend:[50,51]};
-sensors([gpu,probes[2]],'temp');
-assert.equal(stroke(by('temps').children[2].children[1]),ink.pink);
-assert.equal(stroke(by('temps').children[3].children[1]),ink.lime);
-sensors([{...acpi,value:-5,trend:[-5,-5]},{...pkg,value:106.5,trend:[-5,50,106.5]}],'temp');
-const [cold,hot]=by('temps').children;
-assert.equal(cold.children[1].children[0].children[0].textContent,number(-5));
-assert.equal(topEdge(cold),'M0.00 42.00L140.00 42.00');
-assert.equal(hot.children[1].children[0].children[0].textContent,number(106.5));
-assert.equal(hot.children[1].children[1]['aria-label'],'最低 -5，最高 106.5');
-assert.equal(topEdge(hot),'M0.00 42.00L70.00 21.00L140.00 0.00');
-const inputs=[core(12,2),ec(3),core(2,13),pkg,ec(1),temp('xe',1,'GPU'),
-              ec(4),core(0,4),acpi,core(10,3),ec(2),core(1,9)];
-const labels=()=>by('temps').children.map(e=>e.children[0].textContent);
-sensors(inputs,'temp');
-assert.deepEqual(labels(),['ACPI 温度','CPU Package','P-Core 1','Core 1','Core 2',
-                           'Core 10','P-Core 4','GPU']);
-assert.equal(sensorCount('temps'),8);
 const ids=[0,4,8,12,16,17,18,19,20,21,22,23,32,33,34,35];
 const physical=ids.map((id,i)=>Object.freeze({...core(id,30-i),value:30+i,trend:[29+i,30+i]}));
-sensors([probes[1],...physical.slice().reverse(),probes[0]],'temp');
-assert.deepEqual(labels(),['ACPI 温度','CPU Package',
-  'P-Core 1','P-Core 2','P-Core 3','P-Core 4',
+const expected=['P-Core 1','P-Core 2','P-Core 3','P-Core 4',
   'E-Core 1','E-Core 2','E-Core 3','E-Core 4','E-Core 5','E-Core 6','E-Core 7','E-Core 8',
-  'L-Core 1','L-Core 2','L-Core 3','L-Core 4']);
-assert.deepEqual(sensorStrokes('temps').slice(2),Array(16).fill(ink.pink));
-for(const [i,s] of physical.entries()){
-  const row=by('temps').children[i+2].children[1];
-  assert.equal(row.children[0].children[0].textContent,number(s.value));
-  assert.equal(trendData.get(row.children[1]).history,s.trend);
-  assert.equal(s.label,'Core '+ids[i]);
+  'L-Core 1','L-Core 2','L-Core 3','L-Core 4'];
+for(const missing of [null,acpi,pkg]){
+  const inputs=[...sources,...physical,gpu,ec(1)].filter(x=>x!==missing);
+  dashboard(r,inputs.reverse());
+  assert.deepEqual(labels('temps'),expected);
+  assert.deepEqual(labels('otherTemps'),['GPU']);
+  assert.equal(by('resources').children[0].className.includes('absent'),missing===acpi);
+  assert.equal(values()[2],missing===pkg?'—':'51');
+  assert.deepEqual(by('temps').children.map(stroke),Array(16).fill(ink.pink));
+  for(const [i,s] of physical.entries()){
+    const row=by('temps').children[i].children[1];
+    assert.equal(row.children[0].children[0].textContent,number(s.value));
+    assert.equal(trendData.get(row.children[1])[0].history,s.trend);
+    assert.equal(s.label,'Core '+ids[i]);
+  }
 }
-sensors([physical[15],physical[6],physical[1],temp('xe',1,'Core 16')],'temp');
-assert.deepEqual(labels().slice(2),['P-Core 2','E-Core 3','L-Core 4','Core 16']);
-sensors([ec(4),core(5,2),acpi],'temp');
-assert.equal(sensorCount('temps'),2);
-assert.deepEqual(labels(),['ACPI 温度','CPU Package','Core 5']);
-assert.equal(by('temps').children[1].className,'tile absent');
-sensors([ec(1),ec(2),ec(3),ec(4)],'temp');
-assert.equal(sensorCount('temps'),0);
-assert.equal(by('temps').children[0].className,'empty');
-sensors([{kind:'fan',chip:'ms03_it5571',channel:'fan1',label:'TACH1',value:0}],'fan');
-assert.equal(sensorCount('fans'),1);
-assert.deepEqual(rpm(),['0']);
+disclosure.hidden=true;
+dashboard(r,[physical[15],physical[6],physical[1],temp('xe',1,'Core 16'),ec(3)]);
+assert.deepEqual(labels('temps'),['P-Core 2','E-Core 3','L-Core 4']);
+assert.deepEqual(labels('otherTemps'),['Core 16']);
+assert.equal(disclosure.hidden,true);
+dashboard(r,[{...fan(1),value:0},{...fan(3),value:null},core(5,2),ec(4),acpi]);
+assert.equal(values()[3],'0');
+assert.equal(by('resources').children[1].children[2].textContent,'读取失败');
+assert.deepEqual(labels('temps'),['Core 5']);
+dashboard({},[{...acpi,value:-5,trend:[-5,-5]},{...pkg,value:106.5,trend:[-5,50,106.5]}]);
+assert.equal(topEdge(by('resources').children[0]),'M0.00 42.00L140.00 42.00');
+assert.equal(values()[2],'106.5');
+assert.equal(trendData.get(by('cpuPlot').children[0])[2].runs[0].d,'M0.00 42.00L70.00 21.00L140.00 0.00');
 const disk={device:'/dev/nvme1',kind:'NVMe',notes:[],metrics:{},serial:'<SN>',
             pci_bdf:'0000:04:00.0',pcie_path:'/sys/devices/pci0000:00/0000:04:00.0'};
 const render=t=>disks({smart_at:t,disks:[disk]});
