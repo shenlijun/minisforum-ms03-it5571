@@ -32,7 +32,7 @@ function tipText(tip) {
     return cells[0].textContent;
   }
   assert.equal(tip.className,'multi');
-  assert.ok(cells.length>=6 && cells.length%3===0);
+  assert.ok(cells.length>=3 && cells.length%3===0);
   const rows=[];
   for(let i=0;i<cells.length;i+=3){
     const [name,colon,value]=cells.slice(i,i+3);
@@ -1167,6 +1167,7 @@ const assert=require('node:assert/strict');
 class Element {
   constructor(){this.children=[];this.style={setProperty(k,v){this[k]=v}}}
   setAttribute(k,v){this[k]=v}
+  getAttribute(k){return this[k]??null}
   append(e){this.children.push(e)}
   replaceChildren(){this.children=[]}
 }
@@ -1199,7 +1200,9 @@ assert.equal(new Set(colors).size,8);
 const parts=[0,1,2,4,5,6,7];
 let cursor=0;
 for(const [i,g] of first.children.entries()){
-  const [title,seg]=g.children;
+  assert.equal(g.children.length,1);
+  const [seg]=g.children;
+  const {description}=arcSegments.get(seg);
   const bytes=i<parts.length?sample[arcFields[parts[i]][0]]:32*GiB;
   assert.equal(seg.fill,i<parts.length?colors[parts[i]]:'var(--mem-available-dot)');
   assert.equal(+seg.width,100*bytes/sample.c_max);
@@ -1208,14 +1211,14 @@ for(const [i,g] of first.children.entries()){
   assert.equal(seg.class,'part-fill');
   assert.equal(g.class,i<parts.length?'part':'room');
   assert.equal(seg['pointer-events'],'all');
-  assert.ok(first['aria-label'].includes(title.textContent));
+  assert.ok(first['aria-label'].includes(description));
   if(i<parts.length){
-    assert.equal(title.textContent,by('arcParts').children[parts[i]].title);
-    assert.ok(title.textContent.endsWith('，占比'+(100*bytes/sample.size).toFixed(2)+'%'));
-  }else assert.equal(title.textContent,'距上限：32.000GB');
+    assert.equal(description,by('arcParts').children[parts[i]]['aria-description']);
+    assert.ok(description.endsWith('，占比'+(100*bytes/sample.size).toFixed(2)+'%'));
+  }else assert.equal(description,'距上限：32.000GB');
   cursor+=+seg.width;
 }
-assert.equal(first.children[0].children[0].textContent,'数据缓存：10.000GB，占比62.50%');
+assert.equal(arcSegments.get(first.children[0].children[0]).description,'数据缓存：10.000GB，占比62.50%');
 assert.ok(Math.abs(cursor-100)<1e-10);
 assert.equal(draw({c:8*GiB,c_min:null}).children.length,8);
 assert.equal(readings('arcLimits')[1],'—');
@@ -1225,9 +1228,9 @@ assert.equal(by('arcHeadroom').textContent,'距上限 0 B');
 assert.equal(by('arcRatio').textContent,'占上限 100.00%');
 const zero=draw({...Object.fromEntries(arcFields.map(([k])=>[k,0])),size:0});
 assert.equal(zero.children.length,1);
-assert.equal(zero.children[0].children[1].fill,'var(--mem-available-dot)');
+assert.equal(zero.children[0].children[0].fill,'var(--mem-available-dot)');
 assert(!zero['aria-label'].includes('占比'));
-assert.equal(+zero.children[0].children[1].width,100);
+assert.equal(+zero.children[0].children[0].width,100);
 assert.equal(by('arcRatio').textContent,'占上限 0.00%');
 for(const n of [null,undefined,-1,0,Number.MAX_SAFE_INTEGER+1]){
   assert.match(draw({c_max:n}).textContent,/上限暂不可用/);
@@ -1244,6 +1247,77 @@ assert.equal(draw().children.length,8);
 assert.equal(by('arcHeadroom').textContent,'距上限 32.000 GB');
 """
         subprocess.run(["node","-"],input=script+checks,text=True,check=True,timeout=10)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js exercises the shared tooltip")
+    def test_arc_segment_hover(self):
+        html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
+        script = html.split("<script>")[1].split("</script>")[0].rsplit("refresh();",1)[0]
+        checks = r"""
+const assert=require('node:assert/strict');
+class El {
+  constructor(tag){this.tag=tag;this.children=[];this.style={setProperty(k,v){this[k]=v}};this.events={}}
+  setAttribute(k,v){this[k]=v}
+  getAttribute(k){return this[k]??null}
+  append(el){this.children.push(el)}
+  replaceChildren(){this.children=[]}
+  getBoundingClientRect(){return this.rect}
+  addEventListener(k,fn){this.events[k]=fn}
+}
+const window=new El(),document=new El(),nodes={};
+let hit;
+document.documentElement={clientWidth:320,clientHeight:260};
+document.elementFromPoint=()=>hit;
+document.getElementById=k=>nodes[k]??=new El();
+document.createElement=t=>new El(t);
+document.createElementNS=(ns,t)=>new El(t);
+const guide=by('trendHover'),tip=by('trendTip');
+tip.offsetWidth=208;tip.offsetHeight=29;
+const GiB=2**30;
+function draw(n){
+  arcChart({...Object.fromEntries(arcFields.map(([k])=>[k,0])),
+    data_size:n*GiB,metadata_size:(16-n)*GiB,size:16*GiB,c_max:48*GiB});
+  return by('arcBar').children[0].children.map(g=>{
+    assert.deepEqual(g.children.map(el=>el.tag),['rect']);
+    const segment=g.children[0];
+    const left=10+3*segment.x,width=3*segment.width;
+    segment.rect={left,right:left+width,top:100,bottom:172,width,height:72};
+    return segment;
+  });
+}
+function move(node,x,y=125,pointerType='mouse'){
+  hit=node;
+  document.events.pointermove({target:hit,clientX:x,clientY:y,pointerType});
+}
+watchTrends();
+const [data,meta,room]=draw(10);
+for(const id of trendDots)by(id).hidden=false;
+move(data,12);
+assert.equal(guide.hidden,false);
+assert.equal(guide.style.height,'0px');
+assert.ok(trendDots.every(id=>by(id).hidden));
+assert.equal(tipText(tip),'数据缓存：10.000GB，占比62.50%');
+assert.equal(parseFloat(tip.style.left)+12,8);
+assert.equal(parseFloat(tip.style.top)+tip.offsetHeight,-12);
+const oldCell=tip.children[2];
+move(data,40);
+assert.equal(tip.children[2],oldCell);
+move(meta,82);
+assert.equal(tipText(tip),'元数据缓存：6.000GB，占比37.50%');
+move(room,308);
+assert.equal(tipText(tip),'距上限：32.000GB');
+assert.equal(parseFloat(tip.style.left)+308+tip.offsetWidth,312);
+move(data,24);
+hit=draw(8)[0];restoreTrend();
+assert.equal(tipText(tip),'数据缓存：8.000GB，占比50.00%');
+hit.rect.top=10;hit.rect.bottom=82;move(hit,24,20);
+assert.equal(parseFloat(tip.style.top),84);
+document.events.keydown({key:'Escape'});assert(guide.hidden);
+move(hit,24,20,'touch');assert(guide.hidden);
+move(hit,24,20);document.events.pointerleave();assert(guide.hidden);
+move(hit,24,20);by('arcDetails').events.click();assert(guide.hidden);
+move(hit,24,20);hit=null;restoreTrend();assert(guide.hidden);
+"""
+        subprocess.run(["node","-"],input=script+TIP_CHECKS+checks,text=True,check=True,timeout=10)
 
     def test_compact_system_section(self):
         html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
@@ -1438,6 +1512,7 @@ const assert=require('node:assert/strict');
 class Element{
   constructor(){this.children=[]}
   setAttribute(k,v){this[k]=v}
+  getAttribute(k){return this[k]??null}
   append(e){this.children.push(e)}
   replaceChildren(){this.children=[]}
 }
@@ -1525,6 +1600,32 @@ assert.equal(trendData.get(alone)[2].runs.map(run=>run.d).join(''),'');
 """
         subprocess.run(["node", "-"], input=script+PLOT_CHECKS+checks, text=True, check=True, timeout=10)
 
+    @unittest.skipUnless(shutil.which("node"), "Node.js exercises text and plot tooltips")
+    def test_plain_text_hints(self):
+        html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
+        css = html.split("#trendTip.note{",1)[1].split("}",1)[0]
+        for rule in ("display:block","white-space:pre-wrap","text-align:left","overflow-wrap:anywhere"):
+            self.assertIn(rule,css)
+        script = html.split("<script>")[1].split("</script>")[0].rsplit("refresh();",1)[0]
+        checks = r"""
+const assert=require('node:assert/strict');
+const document={createElement(){throw Error('An ordinary hint must not generate grid cells')}};
+const tip={};
+for(const text of [
+  '已用：78,565,689,263 B\n总计减去可用，包含图中蓝色的 ZFS ARC',
+  '开机时间：2026-12-24 08:15:00 +0800（服务器本地时间）',
+  '当前 ARC：1,073,741,824 B\n总内存：8,589,934,592 B',
+  '写入延迟：量程 0–1 ms\n缺测时沿用上次有效延迟\n上次有效读数：2026/12/24 12:00:30',
+  '<model>  '+ 'A'.repeat(280), '/sys/devices/'+'0000:00:01.0/'.repeat(12)
+]){
+  tip.className='multi';
+  makeTextTip(tip,text);
+  assert.equal(tip.className,'note');
+  assert.equal(tip.textContent,text);
+}
+"""
+        subprocess.run(["node","-"],input=script+checks,text=True,check=True,timeout=10)
+
     def test_hover_grid(self):
         html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
         css = html.split("<style>")[1].split("</style>")[0]
@@ -1547,6 +1648,7 @@ const assert=require('node:assert/strict');
 class Element {
   constructor(){this.children=[];this.style={setProperty(k,v){this[k]=v}};this.events={}}
   setAttribute(k,v){this[k]=v}
+  getAttribute(k){return this[k]??null}
   append(e){this.children.push(e)}
   replaceChildren(){this.children=[]}
   getBoundingClientRect(){return this.rect}
@@ -1681,9 +1783,9 @@ const bands=()=>chartMem().children.filter(p=>p['data-fill']);
 dashboard({memory,arc},[]);
 assert.deepEqual(legendText(),['总计','已用','ZFS ARC','可用']);
 assert.deepEqual(values(),['1000.00 MB','580.00 MB','80.00 MB','420.00 MB']);
-assert.match(legend.children[1].title,/包含.*ZFS ARC/);
-assert.match(legend.children[2].title,/83,886,080 B/);
-assert.match(legend.children[3].title,/MemAvailable/);
+assert.match(legend.children[1]['aria-description'],/包含.*ZFS ARC/);
+assert.match(legend.children[2]['aria-description'],/83,886,080 B/);
+assert.match(legend.children[3]['aria-description'],/MemAvailable/);
 assert.equal(by('memoryPercent').textContent,'占用率 58.00%');
 assert.equal(chartMem().viewBox,'0 0 140 42');
 assert.equal(chartMem().role,'img');
@@ -1789,6 +1891,7 @@ class E {
     this.tag=tag;this.dataset={};this.children=[];this.style={setProperty(k,v){this[k]=v}};
   }
   setAttribute(k,v){this[k]=v}
+  getAttribute(k){return this[k]??null}
   replaceChildren(){this.children=[]}
   append(e){this.children.push(e)}
   querySelectorAll(selector){
@@ -1883,8 +1986,8 @@ update();
 const readStat=()=>rstats.children[0];
 assert.equal(readStat().children[1].children[0].textContent,'0.08');
 assert(!readStat().className.includes('held'));
-assert.match(readStat().title,/上次有效读数/);
-assert.match(readStat().title,/量程/);
+assert.match(readStat()['aria-description'],/上次有效读数/);
+assert.match(readStat()['aria-description'],/量程/);
 assert.equal(trendData.get(rplot.children[0])[0].history.at(-1),.08);
 assert.equal(d.io.trend.read_ms.at(-1),null);
 d.io.read_ms=0;d.io.trend.read_ms.push(0);
@@ -1940,17 +2043,17 @@ update(400,[error]);
 panel=by('drives').children[0];
 const identity=panel.children[0].children[0];
 assert.equal(identity.children[1].textContent,'Full model name');
-assert.match(identity.title,/Full model name.*上次有效读数/);
+assert.match(identity['aria-description'],/Full model name\n上次有效读数/);
 assert.equal(identity.children[2].children[0].textContent,'SMART 读取失败');
 assert.equal(identity.children[2].children[1].children[1].textContent,'36 °C');
-assert.match(identity.children[2].children[1].title,/上次有效读数/);
+assert.match(identity.children[2].children[1]['aria-description'],/上次有效读数/);
 const [attrs,note,metrics]=panel.children[1].children;
 assert.equal(note.textContent,'读取超时');
 assert.equal(vals(attrs)[1],'<serial>');
 assert.equal(vals(attrs)[3],'4.0 ×4');
 assert.equal(vals(metrics)[0],'8,426 h');assert.equal(vals(metrics)[1],'42 次');
 assert.equal(vals(metrics)[11],'0 min');
-assert.match(metrics.children[11].title,/上次有效读数/);
+assert.match(metrics.children[11]['aria-description'],/上次有效读数/);
 assert.equal(vals(metrics)[2],'未读取');
 update(500,[d,{...d,device:'/dev/nvme1',model:'Long name'}]);
 const names=by('drives').querySelectorAll('.disk-id strong');
@@ -2008,6 +2111,7 @@ const assert=require("node:assert/strict");
 class Element {
   constructor(){this.children=[];this.dataset={};this.style={setProperty(k,v){this[k]=v}}}
   setAttribute(k,v){this[k]=v}
+  getAttribute(k){return this[k]??null}
   append(e){this.children.push(e)}
   replaceChildren(){this.children=[]}
   get childElementCount(){return this.children.length}
@@ -2040,8 +2144,8 @@ dashboard();
 assert.deepEqual(values(),['—','—','—','—']);
 assert.equal(by('cpuPlot').children[0].className,'empty');
 dashboard({cpu:{warming_up:true}},[fan(2),ec(1)]);
-assert.equal(top()[0].title,'等待下一次采样');
-assert.equal(top()[3].title,'未检测到');
+assert.equal(top()[0]['aria-description'],'等待下一次采样');
+assert.equal(top()[3]['aria-description'],'未检测到');
 assert.equal(by('resources').children[0].children[1].children[0].children[0].textContent,'—');
 assert.equal(by('temps').children[0].className,'empty');
 assert.equal(by('otherTemps').children.length,0);
@@ -2181,7 +2285,7 @@ const setTimeout=()=>{};
         script = html.split("<script>")[1].split("</script>")[0].rsplit("refresh();",1)[0]
         checks = """
 const assert=require('node:assert/strict'),nodes={};
-const document={getElementById:id=>nodes[id]??={}};
+const document={getElementById:id=>nodes[id]??={setAttribute(k,v){this[k]=v}}};
 const boot='2026-01-01 08:00:00 +0800';
 for(const [sec,expected] of [
   [0,'0/0/0'],[59,'0/0/0'],[60,'0/0/1'],[3599,'0/0/59'],[3600,'0/1/0'],
@@ -2189,13 +2293,13 @@ for(const [sec,expected] of [
   [1234*86400+1,'1234/0/0'],[1,'0/0/0']]){
   showUptime(sec,boot);
   assert.equal(by('uptime').hidden,false);
-  assert.ok(by('uptime').title.includes(boot));
+  assert.ok(by('uptime')['aria-description'].includes(boot));
   assert.equal(['upDays','upHours','upMinutes'].map(k=>by(k).textContent).join('/'),expected);
 }
 for(const missing of [null,undefined,NaN,-1,'10',1.5]){
   showUptime(missing,boot);
   assert.equal(by('uptime').hidden,true);
-  assert.equal(by('uptime').title,'');
+  assert.equal(by('uptime')['aria-description'],'');
 }
 """
         subprocess.run(["node","-"],input=script+checks,text=True,check=True,timeout=10)

@@ -1,6 +1,8 @@
 name: Build and release MS-03
 on:
   pull_request:
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       publish:
@@ -14,6 +16,7 @@ permissions:
 
 jobs:
   dkms:
+    if: github.event_name != 'release'
     name: DKMS on ${{ matrix.target }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -85,6 +88,9 @@ jobs:
     name: Publish verified DEB
     if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
     needs: dkms
+    concurrency: ms03-publish
+    outputs:
+      tag: ${{ steps.publish.outputs.tag }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -103,6 +109,7 @@ jobs:
           python3 -B -m unittest discover -s tests -v
           sed -n '/^<script>$/,/^<\/script>$/p' monitor/dashboard.html | sed '1d;$d' | node --check
       - name: Publish and download both assets for verification
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -135,3 +142,28 @@ jobs:
           cmp "dist/$deb.sha256" "/tmp/check-release/$deb.sha256"
           (cd /tmp/check-release && sha256sum -c "$deb.sha256")
           gh release view "$tag" --json url,assets
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  keep-latest:
+    name: Keep the latest verified release
+    needs: release
+    if: >-
+      !cancelled() &&
+      (needs.release.result == 'success' ||
+       (github.event_name == 'release' && !github.event.release.prerelease))
+    concurrency: ms03-release-retention
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+          sparse-checkout: packaging
+      - name: Verify published files and remove superseded releases and tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.release.outputs.tag || github.event.release.tag_name }}
+        run: bash packaging/keep-latest.sh "$RELEASE_TAG"

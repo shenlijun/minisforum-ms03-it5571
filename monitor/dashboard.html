@@ -25,6 +25,8 @@ color-scheme:dark;--chart-height:72px;--value-height:56px;--value-gap:10px;
 --mem-available-dot:#516b8b;
 --arc-l2:#abc0da;--arc-dnode:#56d1e5;--arc-bonus:#ff966f;--arc-waste:#f282af;
 --guide:rgba(215,233,255,.52);--tip:#101c2d;--tip-border:#486480;
+--glass:rgba(13,26,44,.62);--glass-edge:rgba(214,233,255,.23);
+--glass-shadow:0 5px 18px rgba(1,8,19,.24),inset 0 1px 0 rgba(255,255,255,.055);
 font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif;color:var(--fg);background:var(--bg);font-variant-numeric:tabular-nums}
 :root[data-theme="light"]{color-scheme:light;
   --bg:#f1f5fa;--bg2:#ffffff;--bg3:#e9f1fb;--line:#d8e3ef;--fg:#172a42;--muted:#50647d;
@@ -41,7 +43,9 @@ font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif;color:var(--fg);background
   --mem-used:#229b89;--mem-available:#9163d9;--mem-buffer_cache:#cd8112;--mem-arc:#3778c9;
   --mem-available-dot:#a2b7d0;
   --arc-l2:#7388a3;--arc-dnode:#2cacc6;--arc-bonus:#de7752;--arc-waste:#ce5486;
-  --guide:rgba(23,42,66,.44);--tip:#ffffff;--tip-border:#b8cbde;}
+  --guide:rgba(23,42,66,.44);--tip:#ffffff;--tip-border:#b8cbde;
+  --glass:rgba(255,255,255,.64);--glass-edge:rgba(114,140,167,.30);
+  --glass-shadow:0 4px 16px rgba(28,54,88,.13),inset 0 1px 0 rgba(255,255,255,.8)}
 *{box-sizing:border-box}body,h1,h2,h3,p{margin:0}main{max-width:1250px;margin:auto;padding:0 30px 36px}
 header,.row,footer{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 header{padding:23px 0;border-bottom:1px solid var(--line)}h1{font-size:19px;font-weight:620}
@@ -189,8 +193,20 @@ button.summary-foot[aria-expanded="true"] .expand,button.summary-foot[aria-expan
 #trendDot,#frequencyDot,#packageDot,#fanDot{position:absolute;left:0;width:10px;height:10px;transform:translate(-50%,-50%);
   background:currentColor;border:2px solid var(--bg2);box-shadow:0 0 0 1px currentColor;border-radius:50%}
 #frequencyDot,#fanDot{width:8px;height:8px}
-#trendTip{position:absolute;width:max-content;max-width:calc(100vw - 16px);padding:4px 9px;border:1px solid var(--tip-border);border-radius:6px;
-  background:var(--tip);background:color-mix(in srgb,var(--tip) 83%,transparent);color:var(--fg);font-size:13px;font-weight:600;line-height:19px}
+#trendTip{position:absolute;width:max-content;max-width:var(--tip-room,calc(100vw - 16px));padding:5px 10px;border:1px solid var(--tip-border);border-radius:8px;
+  background:var(--tip);box-shadow:var(--glass-shadow);color:var(--fg);font-size:13px;font-weight:600;line-height:20px}
+/* Blur the dashboard behind the bubble only. Keep a solid surface without filter support. */
+@supports (backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px)){
+  #trendTip{background:var(--glass);border-color:var(--glass-edge);
+    -webkit-backdrop-filter:blur(16px) saturate(150%);backdrop-filter:blur(16px) saturate(150%)}
+}
+@media (prefers-reduced-transparency:reduce){
+  #trendTip{background:var(--tip);border-color:var(--tip-border);-webkit-backdrop-filter:none;backdrop-filter:none}
+}
+/* Preserve the original description, including explicit newlines. Only plots use columns. */
+#trendTip.note{display:block;max-width:min(34em,var(--tip-room,calc(100vw - 16px)));
+  font-weight:400;font-variant-numeric:normal;line-height:1.5;text-align:left;letter-spacing:normal;
+  white-space:pre-wrap;word-break:normal;overflow-wrap:anywhere}
 #trendTip.multi{display:grid;grid-template-columns:max-content 1em minmax(0,max-content);align-items:baseline}
 #trendTip .tip-name{display:flex;justify-content:space-between;align-items:baseline;white-space:pre}
 #trendTip .tip-name > :first-child{transform:translateX(var(--lead-offset,0))}
@@ -453,7 +469,7 @@ footer{margin-top:28px;border-top:1px solid var(--line);padding-top:17px}
   <span class="elapsed"><span><b id="upDays"></b>天</span><span><b id="upHours"></b>小时</span><span><b id="upMinutes"></b>分钟</span></span>
 </span>
 <div class="row"><span id="live" role="status">正在连接</span><span id="stamp"></span><span>只读监视</span>
-<select id="theme" aria-label="主题" title="自动模式按服务器本地时间 06:00 切换浅色，18:00 切换深色">
+<select id="theme" aria-label="主题" aria-description="自动模式按服务器本地时间 06:00 切换浅色，18:00 切换深色">
 <option value="auto">自动</option><option value="light">浅色</option><option value="dark">深色</option>
 </select></div></div>
 </header>
@@ -474,7 +490,7 @@ footer{margin-top:28px;border-top:1px solid var(--line);padding-top:17px}
   <div class="summary-panel">
     <div class="overview memory-overview">
       <div class="row"><h3>内存占用</h3>
-        <small id="memoryPercent" title="占用率按已用除以总计计算"></small></div>
+        <small id="memoryPercent" aria-description="占用率按已用除以总计计算"></small></div>
       <div class="stat-row" id="memoryNumbers"></div>
       <div class="reading" id="memoryPlot"></div>
     </div>
@@ -521,6 +537,7 @@ footer{margin-top:28px;border-top:1px solid var(--line);padding-top:17px}
 <script>
 "use strict";
 const by=id=>document.getElementById(id);
+const setHint=(node,text)=>node.setAttribute('aria-description',text||'');
 const add=(p,tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;p.append(e);return e};
 const number=(v,suffix='')=>v==null?'—':v.toLocaleString('zh-CN')+suffix;
 const clock=t=>t?new Date(t*1000).toLocaleTimeString('zh-CN',{hour12:false}):'—';
@@ -547,6 +564,7 @@ function temperatureColor(s,slot){
   return otherTemperatureColors[(slot-2)%otherTemperatureColors.length];
 }
 const trendData=new WeakMap();
+const arcSegments=new WeakMap();
 // History is in display units here, including GHz after conversion from MHz.
 const axisMax={'%':100,'GHz':4.7,'RPM':8000,'°C':100};
 // Smooth only the plotted series. Keep the range and end readings anchored,
@@ -730,12 +748,11 @@ function hideTrend(){
 const tipLeadOffsets={'占':'-.10em','已':'-.035em','Z':'-.02em','I/O':'-.02em'};
 // The same grid spans all rows. Let the widest label set the colon position
 // even when the font gives Latin and Chinese characters different widths.
-function makeTipCells(tip,series){
-  const multi=series.length>1;
+function makeTipCells(tip,series,withLabels=series.length>1){
   tip.replaceChildren();
-  tip.className=multi?'multi':'';
+  tip.className=withLabels?'multi':'';
   return series.map(s=>{
-    if(multi){
+    if(withLabels){
       const name=add(tip,'span','tip-name');
       const label=s.key==='arc'?'ZFS':s.label;
       // Distribute spare space between characters, keeping I/O and IOPS intact.
@@ -748,21 +765,51 @@ function makeTipCells(tip,series){
     return add(tip,'span','tip-value');
   });
 }
-function showTrend(svg,x,y){
-  const series=trendData.get(svg);
-  if(!series)return hideTrend();
-  const rect=svg.getBoundingClientRect();
+function makeTextTip(tip,hint){
+  tip.className='note';
+  tip.textContent=hint;
+}
+const trendDots=['trendDot','frequencyDot','packageDot','fanDot'];
+function positionTip(guide,tip,rect,px,upper,lower){
+  guide.style.left=px+'px';
+  const viewport=document.documentElement;
+  tip.style.setProperty('--tip-room',Math.max(0,viewport.clientWidth-16)+'px');
+  const w=tip.offsetWidth,h=tip.offsetHeight;
+  const left=Math.max(8,Math.min(px-w/2,viewport.clientWidth-w-8));
+  tip.style.left=(left-px)+'px';
+  const top=rect.top+upper>=h+20?upper-h-12:lower+12;
+  tip.style.top=Math.max(8-rect.top,Math.min(top,(viewport.clientHeight||Infinity)-rect.top-h-8))+'px';
+}
+function showTrend(target,x,y){
+  const series=trendData.get(target),part=arcSegments.get(target);
+  // Resolve nested labels, bold readings and units to their nearest description.
+  const source=series||part?target:target?.closest?.('[aria-description]');
+  if(!source)return hideTrend();
+  const hint=series||part?null:source.getAttribute('aria-description');
+  if(!series&&!part&&!hint)return hideTrend();
+  const rect=source.getBoundingClientRect();
   if(!rect.width||!rect.height||x<rect.left||x>rect.right||y<rect.top||y>rect.bottom)return hideTrend();
+  const guide=by('trendHover'),tip=by('trendTip');
+  guide.hidden=false;
+  guide.style.top=rect.top+'px';
+  if(!series){
+    // Text and ARC segments have no time sample. Anchor above the whole field.
+    guide.style.height='0px';
+    if(hoverPoint?.part!==part||hoverPoint?.hint!==hint){
+      for(const id of trendDots)by(id).hidden=true;
+      if(part)makeTipCells(tip,[part],true)[0].textContent=part.tipValue;
+      else makeTextTip(tip,hint);
+    }
+    hoverPoint={x,y,part,hint};
+    // Text stays fixed above or below the field while moving between its label and value.
+    const anchor=part?x:rect.left+rect.width/2;
+    return positionTip(guide,tip,rect,anchor,0,rect.height);
+  }
   const last=series[0].history.length-1;
   const i=Math.round((x-rect.left)/rect.width*last);
   const px=rect.left+rect.width*i/last;
-  const guide=by('trendHover'),tip=by('trendTip');
-  guide.hidden=false;
-  guide.style.left=px+'px';
-  guide.style.top=rect.top+'px';
   guide.style.height=rect.height+'px';
-  const dots=['trendDot','frequencyDot','packageDot','fanDot'];
-  for(const [n,id] of dots.entries()){
+  for(const [n,id] of trendDots.entries()){
     const dot=by(id),item=series[n];
     dot.hidden=item?.heights[i]==null;
     if(!dot.hidden){
@@ -776,16 +823,10 @@ function showTrend(svg,x,y){
     const value=s.readings?s.readings[i]:pointReading(s.history[i],s.unit);
     if(cells[n].textContent!==value)cells[n].textContent=value;
   });
-  const w=tip.offsetWidth,h=tip.offsetHeight;
-  const viewport=document.documentElement;
-  const left=Math.max(8,Math.min(px-w/2,viewport.clientWidth-w-8));
-  tip.style.left=(left-px)+'px';
   // Keep the markers visible and avoid the pointer on multi-series cards.
   const points=series.map(s=>s.heights[i]).filter(Number.isFinite).map(v=>v*rect.height);
   if(!points.length||series.length>2)points.push(y-rect.top);
-  const upper=Math.min(...points),lower=Math.max(...points);
-  const top=rect.top+upper>=h+20?upper-h-12:lower+12;
-  tip.style.top=Math.max(8-rect.top,Math.min(top,(viewport.clientHeight||Infinity)-rect.top-h-8))+'px';
+  positionTip(guide,tip,rect,px,Math.min(...points),Math.max(...points));
 }
 function restoreTrend(){
   if(!hoverPoint)return;
@@ -797,6 +838,7 @@ function watchTrends(){
     if(e.pointerType==='touch')return hideTrend();
     showTrend(e.target,e.clientX,e.clientY);
   });
+  document.addEventListener('pointerdown',hideTrend);
   document.addEventListener('pointerleave',hideTrend);
   document.addEventListener('pointercancel',hideTrend);
   document.addEventListener('keydown',e=>{if(e.key==='Escape')hideTrend()});
@@ -850,8 +892,8 @@ function stackedBar(parent,items,label){
     if(!item.bytes)continue;
     const room=item.key==='headroom';
     const g=svgChild(svg,'g',{'data-segment':item.key,class:room?'room':'part'});
-    svgChild(g,'title').textContent=item.description;
-    svgChild(g,'rect',{x,y:0,width:item.widthPct,height:72,fill:item.dot,class:'part-fill','pointer-events':'all'});
+    const segment=svgChild(g,'rect',{x,y:0,width:item.widthPct,height:72,fill:item.dot,class:'part-fill','pointer-events':'all'});
+    arcSegments.set(segment,item);
     x+=item.widthPct;
   }
 }
@@ -921,7 +963,7 @@ function memoryPanel(memory={},arc){
   by('memoryPercent').textContent='占用率 '+(bytes.used===null?'—':(100*bytes.used/bytes.total).toFixed(2)+'%');
   const items=memoryFields.map(([key,label,hint])=>{
     const n=bytes[key];
-    const detail=label+' '+(n===null?'无数据':number(n,' B'))+'\n'+hint;
+    const detail=label+'：'+(n===null?'无数据':number(n,' B'))+'\n'+hint;
     return {key,label,...display[key],detail};
   });
   summaryNumbers(by('memoryNumbers'),items);
@@ -946,13 +988,14 @@ function arcChart(stats){
     const displayed=unit==='GB'?(bytes/2**30).toFixed(3):value;
     // The entire bar spans c_max. Only the eight components are shares of size.
     const widthPct=validBytes(bytes)&&hasMax?100*bytes/max:null;
-    let description=label+'：'+(value===null?'—':displayed+unit);
+    let tipValue=value===null?'—':displayed+unit;
     if(part&&validBytes(size)&&size>0&&validBytes(bytes)&&bytes<=size){
       const percent=100*bytes/size;
-      description+='，占比'+(percent>0&&percent<.01?'<0.01%':percent.toFixed(2)+'%');
+      tipValue+='，占比'+(percent>0&&percent<.01?'<0.01%':percent.toFixed(2)+'%');
     }
+    const description=label+'：'+tipValue;
     return {key,label,bytes,widthPct,value:displayed,unit,dot:token?'var(--'+token+')':null,
-      description,detail:description};
+      tipValue,description,detail:description};
   }
   const parts=arcFields.map(field=>item(field,{part:true}));
   summaryNumbers(by('arcParts'),parts);
@@ -964,7 +1007,7 @@ function arcChart(stats){
   const margin=item(['headroom',excess?'超出上限':'距上限','mem-available-dot'],
     {bytes:remaining===null?null:Math.abs(remaining)});
   room.textContent=margin.label+' '+(remaining===null?'—':margin.value+' '+margin.unit);
-  room.title=margin.description;
+  setHint(room,margin.description);
   room.className=excess?'warn':remaining===null?'':'available';
   // Never stretch partial counters to fill the bar, or include the ARC target as usage.
   if(!hasMax)return add(plot,'span','empty','ARC 上限暂不可用');
@@ -974,7 +1017,7 @@ function arcChart(stats){
   const delta=size-parts.reduce((sum,p)=>sum+p.bytes,0);
   if(delta!==0){
     const note=add(plot,'span','empty warn','分项与当前值不符，等待下次采样');
-    note.title='当前 ARC − 分项合计：'+number(delta,' B');
+    setHint(note,'当前 ARC − 分项合计：'+number(delta,' B'));
     return;
   }
   stackedBar(plot,[...parts,margin],'ARC 占用，整条为上限 '+number(max,' B'));
@@ -998,7 +1041,7 @@ function arcPanel(arc,details,total){
   const target=by('arcTargets');
   target.textContent=validBytes(size)&&validBytes(total)&&total>0&&size<=total?
     'ZFS ARC · 占总内存 '+(size/total*100).toFixed(2)+'%':'ZFS ARC · 占比暂不可用';
-  target.title='当前 ARC '+raw(size)+' · 总内存 '+raw(total);
+  setHint(target,'当前 ARC：'+raw(size)+'\n总内存：'+raw(total));
   arcChart(stats);
   const abd=details.abd_bytes,waste=stats.abd_chunk_waste_size;
   const padding=validBytes(abd)&&abd>0&&validBytes(waste)&&waste<=abd?
@@ -1058,7 +1101,7 @@ function reading(parent,item){
   add(parent,'b',item.error?'warn':item.value!=null?'':item.placeholder?'pending':'unknown',
       item.value??item.placeholder??'—');
   if(item.value!=null)add(parent,'span','unit',item.unit);
-  else if(item.error)parent.title=item.error;
+  else if(item.error)setHint(parent,item.error);
   if(item.frequency){
     const speed=add(parent,'span','core-freq',item.ghz);
     add(speed,'span','','GHz');
@@ -1072,7 +1115,7 @@ function metricCard(box,item,detail=false){
   trend(row,item.history,item.color,item.unit,item.frequency);
   if(detail){
     add(card,'div','sub',item.detail);
-    label.title=item.detail;
+    setHint(label,item.detail);
   }
   return card;
 }
@@ -1083,7 +1126,7 @@ function summaryNumbers(numbers,items){
     if(item.dot)stat.style.setProperty('--dot',item.dot);
     add(stat,'span','key',item.label);
     reading(add(stat,'div','value'),item);
-    stat.title=item.error||item.detail;
+    setHint(stat,item.error||item.detail);
     if(item.held)markHeld(stat,item.held,item.unit!=='ms');
   }
 }
@@ -1169,10 +1212,10 @@ function ioItems(group,io={},previous={}){
   });
   for(const item of items){
     item.max=limits[item.unit];
-    item.detail=item.label+' · 量程 0–'+number(item.max)+' '+item.unit;
-    if(item.key==='iops')item.detail+=' · 每秒完成的读取和写入请求数';
-    if(item.unit==='ms')item.detail+=' · 缺测时沿用上次有效延迟';
-    if(item.key==='busy_pct')item.detail+=' · 设备忙碌时间占比';
+    item.detail=item.label+'：量程 0–'+number(item.max)+' '+item.unit;
+    if(item.key==='iops')item.detail+='\n每秒完成的读取和写入请求数';
+    if(item.unit==='ms')item.detail+='\n缺测时沿用上次有效延迟';
+    if(item.key==='busy_pct')item.detail+='\n设备忙碌时间占比';
   }
   return items;
 }
@@ -1228,7 +1271,8 @@ function markHeld(node,sample,underline=true){
   if(!sample)return;
   if(underline)node.className+=' held';
   const when=new Date(sample.at*1000).toLocaleString('zh-CN',{hour12:false});
-  node.title=(node.title?node.title+' · ':'')+'上次有效读数 '+when;
+  const detail=node.getAttribute('aria-description');
+  setHint(node,(detail?detail+'\n':'')+'上次有效读数：'+when);
 }
 function diskCard(container,d,open){
   const panel=add(container,'details','disk');
@@ -1239,7 +1283,7 @@ function diskCard(container,d,open){
   const field=k=>held[k]?.value??d[k];
   const missing=d.state==='error'||d.state==='idle'?'未读取':'未提供';
   const id=cell(top,d.device+' · '+d.kind,field('model')||'未知型号','disk-id');
-  id.title=field('model')||d.device;
+  setHint(id,field('model')||d.device);
   markHeld(id,held.model);
   const health=add(id,'div','drive-health');
   add(health,'span','drive-state '+d.state,'SMART '+(states[d.state]||'未知'));
@@ -1257,7 +1301,7 @@ function diskCard(container,d,open){
   function info(key,label,value,cls='',hint=''){
     const node=cell(identity,label,value||missing,cls);
     if(!value)node.children[1].className='unreported';
-    node.title=hint||value||'';
+    setHint(node,hint||value);
     markHeld(node,held[key]);
   }
   info('capacity','容量',cap);
@@ -1277,7 +1321,7 @@ function diskCard(container,d,open){
     const node=cell(grid,spec[0],value==null?missing:number(value,spec[1]));
     if(value==null)node.children[1].className='unreported';
     if(key==='hot_minutes')
-      node.title='SMART 综合温度处于警告区间和临界区间的累计分钟数';
+      setHint(node,'SMART 综合温度处于警告区间和临界区间的累计分钟数');
     markHeld(node,sample);
   }
   return views;
@@ -1347,7 +1391,7 @@ function watchTheme(){
 function showUptime(seconds,bootLocal){
   const node=by('uptime');
   node.hidden=!Number.isSafeInteger(seconds)||seconds<0;
-  node.title=!node.hidden&&bootLocal?'开机时间 '+bootLocal+'（服务器本地时间）':'';
+  setHint(node,!node.hidden&&bootLocal?'开机时间：'+bootLocal+'（服务器本地时间）':'');
   if(node.hidden)return;
   const minutes=Math.floor(seconds/60);
   by('upDays').textContent=String(Math.floor(minutes/1440));
