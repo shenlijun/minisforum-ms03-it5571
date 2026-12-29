@@ -117,14 +117,21 @@ class DiskIO:
                 "metrics": remember(cached.setdefault("metrics", {}), disk.get("metrics", {}), smart_at),
                 "io": remember(cached.setdefault("io", {}), values, stamp),
             }
-            # Keep raw readings and history unmodified for API clients and charts.
-            # Only provide the fallback fields that the dashboard currently needs.
+            # Retain raw observations and their original timestamps for API clients.
             if any(held.values()):
                 row["last_good"] = {k: v for k, v in held.items() if v}
             serial = cached["fields"].get("serial", {}).get("value")
             identity = ("disk", dev, serial, members)
             io = {key: values.get(key) for key in FIELDS}
             io["trend"] = {key: record((*identity, key), io[key]) for key in FIELDS}
+            # A gap can outlive the last raw measurement in the rolling window.
+            # Track only fallback values at each tick. A later latency must not
+            # replace the value that was in effect at the left edge of the plot.
+            carried = {k: held["io"][k]["value"] for k in ("read_ms", "write_ms")
+                       if k in held["io"]}
+            start = record((*identity, "latency_start"), carried)[0]
+            if start:
+                io["latency_start"] = start.copy()
             # SMART data is cached for five minutes. Attach fresh I/O to a
             # copy so none of the old snapshots or slow scan results change.
             rows.append(dict(row, io=io))

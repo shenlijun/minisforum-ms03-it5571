@@ -839,6 +839,43 @@ print(monitor.host_uptime(Path(sys.argv[1]),'btime 1767225600',1767225610)[1])
         self.assertEqual(latest["last_good"]["io"]["write_ms"], {"value": 1, "at": 105})
         self.assertNotIn("last_good", app.smart["disks"][0])
 
+    def test_latency_at_window_start(self):
+        self.write("sys/block/nvme0n1/diskseq", "7")
+        path = self.write("sys/block/nvme0n1/stat", "0 " * 11)
+        app = monitor.Monitor(self.fs / "sys")
+        app.smart.update(disks=list(smart.devices(app.root)), smart_at=90)
+
+        def tick(at):
+            with patch.object(diskio.time, "monotonic", return_value=at):
+                return app.snapshot()["disks"][0]
+
+        self.assertNotIn("latency_start", tick(100)["io"])
+        path.write_text("8 0 800 2 10 0 100 5 0 50 50")
+        self.assertNotIn("latency_start", tick(105)["io"])
+        # The first displayed gap must retain the value from before the
+        # window, not the newer sample which entered later in that window.
+        for i in range(120):
+            idle = tick(110 + 5*i)
+        first = idle["io"]["latency_start"]
+        self.assertEqual(first, {"read_ms": .25, "write_ms": .5})
+        path.write_text("10 0 820 2 10 0 100 5 0 60 60")
+        resumed = tick(710)
+        self.assertEqual(resumed["io"]["read_ms"], 0)
+        self.assertEqual(resumed["io"]["latency_start"], first)
+        self.assertEqual(resumed["io"]["trend"]["read_ms"], [None]*119 + [0])
+        self.assertEqual(resumed["last_good"]["io"]["write_ms"]["value"], .5)
+        for i in range(120):
+            quiet = tick(715 + 5*i)
+        self.assertEqual(quiet["io"]["latency_start"], {"read_ms": 0, "write_ms": .5})
+        self.assertEqual(quiet["io"]["trend"]["write_ms"], [None]*120)
+        self.assertEqual(first, {"read_ms": .25, "write_ms": .5})
+        self.write("sys/block/nvme0n1/diskseq", "8")
+        app.smart.update(disks=list(smart.devices(app.root)), smart_at=1320)
+        new = tick(1320)
+        self.assertNotIn("latency_start", new["io"])
+        self.assertNotIn("last_good", new)
+        self.assertEqual(new["io"]["trend"]["read_ms"], [None])
+
     def test_partial_smart_failure_and_replacement(self):
         self.write("sys/block/nvme0n1/diskseq", "20")
         self.write("sys/block/nvme0n1/stat", "0 " * 11)
@@ -1070,6 +1107,23 @@ print(monitor.host_uptime(Path(sys.argv[1]),'btime 1767225600',1767225610)[1])
             for k in ("used","arc"):
                 self.assertIn(".stat."+k+".key:before{background:var(--mem-"+k+")}",css)
 
+    def test_hover_feedback(self):
+        html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
+        css = "".join(html.split("<style>")[1].split("</style>")[0].split())
+        self.assertIn(":is(.summary-panel,.tile,#arcBody,.disk,#coreBody:not(:has(.tile:hover))):hover"
+                      "{background:var(--card-hover)}",css)
+        self.assertNotIn("--card-edge",css)
+        self.assertNotIn(":hover{--line:",css)
+        self.assertIn(':root[data-theme="dark"]:is(.summary-panel,#arcBody,.disk):hover>*{--line:',css)
+        dark = css.split(":root{",1)[1].split("}",1)[0]
+        light = css.split(':root[data-theme="light"]{',1)[1].split("}",1)[0]
+        self.assertIn("--card-hover:var(--bg3);",light)
+        self.assertIn("--arc-hover:.85;--room-hover:.3;",light)
+        self.assertIn("--arc-hover:1;--room-hover:.65;",dark)
+        for rule in ("#arcBar.part-fill{opacity:.5}","#arcBar.part:hover.part-fill{opacity:var(--arc-hover)}",
+                     "#arcBar.room.part-fill{opacity:0}","#arcBar.room:hover.part-fill{opacity:var(--room-hover)}"):
+            self.assertIn(rule,css)
+
     def test_one_arc_view(self):
         html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
         for key in ("arcSeparate","arcCombined","arcMode","ms03.arcView","arcFallback",
@@ -1152,6 +1206,8 @@ for(const [i,g] of first.children.entries()){
   assert.equal(+seg.x,cursor);
   assert.equal(seg.stroke,undefined);
   assert.equal(seg.class,'part-fill');
+  assert.equal(g.class,i<parts.length?'part':'room');
+  assert.equal(seg['pointer-events'],'all');
   assert.ok(first['aria-label'].includes(title.textContent));
   if(i<parts.length){
     assert.equal(title.textContent,by('arcParts').children[parts[i]].title);
@@ -1816,25 +1872,60 @@ const L=trendData.get(lplot.children[0]), R=trendData.get(rplot.children[0]);
 assert(L[0].max>=1210&&L[0].max===L[1].max&&L[2].max===100);
 assert(R[0].max===R[1].max&&R[1].max>=7.25&&R[2].max>=162000);
 showTrend(rplot.children[0],504,115);
-assert.equal(tipText(tip),'读取延迟：无数据\n写入延迟：7.25 ms\n实时IOPS：162,000 次/s');
-assert.equal(by('trendDot').hidden,true);
+assert.equal(tipText(tip),'读取延迟：0.08 ms\n写入延迟：7.25 ms\n实时IOPS：162,000 次/s');
+assert.equal(by('trendDot').hidden,false);
 assert.equal(by('packageDot').hidden,false);
 assert.equal(rstats.children[2].children[1].children[0].textContent,'162,000');
-assert.equal(rstats.children[0].children[1].children[0].textContent,'等待读取');
+assert.equal(rstats.children[0].children[1].children[0].textContent,'0.08');
 const sample=value=>({value,at:stamp});
 d.last_good={io:{read_ms:sample(.08)}};
 update();
 const readStat=()=>rstats.children[0];
 assert.equal(readStat().children[1].children[0].textContent,'0.08');
-assert.match(readStat().className,/held/);
+assert(!readStat().className.includes('held'));
 assert.match(readStat().title,/上次有效读数/);
 assert.match(readStat().title,/量程/);
-assert.equal(trendData.get(rplot.children[0])[0].history.at(-1),null);
+assert.equal(trendData.get(rplot.children[0])[0].history.at(-1),.08);
+assert.equal(d.io.trend.read_ms.at(-1),null);
 d.io.read_ms=0;d.io.trend.read_ms.push(0);
 delete d.last_good;
 update();
 assert.equal(readStat().children[1].children[0].textContent,'0.00');
 assert(!readStat().className.includes('held'));
+// Carry read and write separately. Do not interpolate before the first value,
+// copy a future sample backwards, fill IOPS, or mark held latency with dots.
+const before=d.io;
+const read=Object.freeze([null,.12,.42,null,null,.93,.08,null]);
+const write=Object.freeze([null,null,.17,null,0,null,null,null]);
+const iops=Object.freeze([7,15,20,4,0,13,8,null]);
+d.io={read_ms:null,write_ms:null,iops:null,trend:{read_ms:read,write_ms:write,iops}};
+d.last_good={io:{read_ms:sample(.08),write_ms:sample(0),iops:sample(8)}};
+update();
+const current=()=>trendData.get(rplot.children[0]);
+assert.deepEqual(current()[0].history,[null,.12,.42,.42,.42,.93,.08,.08]);
+assert.deepEqual(current()[1].history,[null,null,.17,.17,0,0,0,0]);
+assert.deepEqual(current()[2].history,iops);
+for(const j of [2,3,4])assert(Math.abs(current()[0].heights[j]-.58)<1e-8);
+assert.equal(current()[0].runs.length,1);
+assert(!rstats.children[0].className.includes('held'));
+assert(!rstats.children[1].className.includes('held'));
+assert(rstats.children[2].className.includes('held'));
+showTrend(rplot.children[0],80,115);
+assert.equal(tipText(tip),'读取延迟：无数据\n写入延迟：无数据\n实时IOPS：7 次/s');
+showTrend(rplot.children[0],504,115);
+assert.equal(tipText(tip),'读取延迟：0.08 ms\n写入延迟：0.00 ms\n实时IOPS：无数据');
+d.io.latency_start={read_ms:4.5,write_ms:0};
+update();
+assert.equal(current()[0].history[0],4.5);
+assert.equal(current()[1].history[0],0);
+assert.equal(current()[0].max,8);
+assert.equal(current()[1].max,8);
+assert.equal(current()[0].history.at(-1),.08);
+assert.deepEqual(latencyHistory([null,null,null],undefined,0),[0,0,0]);
+assert.deepEqual(latencyHistory([null,null,null]),[null,null,null]);
+assert.deepEqual(latencyHistory([null,0,null,.3,null],undefined,.3),[null,0,0,.3,.3]);
+d.io=before;
+delete d.last_good;
 d.metrics.hot_minutes=null;
 update(300);
 panel=by('drives').children[0];
@@ -1894,8 +1985,12 @@ assert(!diskPlots.has('/dev/nvme0'));
             def contrast(fg,bg):
                 a,b = sorted([luminance(palette[fg]), luminance(palette[bg])])
                 return (b+.05)/(a+.05)
+            backgrounds = ["bg","bg2","bg3","tip"]
+            if not i:
+                backgrounds.append("card-hover")
+                self.assertGreaterEqual(contrast("card-hover","bg2"),1.45)
             for key in ["fg","muted","ok","warn","crit","core-freq"]:
-                for bg in ("bg","bg2","bg3","tip"):
+                for bg in backgrounds:
                     self.assertGreaterEqual(contrast(key,bg),4.5,(key,bg))
             for key in inks:
                 self.assertGreaterEqual(contrast(key,"bg2"),3.0 if i else 4.5,key)

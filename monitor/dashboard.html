@@ -10,6 +10,7 @@
 <link rel="icon" type="image/x-icon" href="/favicon.ico">
 <style>
 :root{--bg:#0b1220;--bg2:#152133;--bg3:#1d2d43;--line:#2b3d54;--fg:#edf4ff;--muted:#aec0d6;
+--card-hover:#1b405f;--arc-hover:1;--room-hover:.65;
 --ok:#50dfa2;--warn:#ffc56f;--crit:#ff8892;
 color-scheme:dark;--chart-height:72px;--value-height:56px;--value-gap:10px;
 --blue:#64baff;--gold:#ffcf70;--violet:#be9aff;--mint:#3fe0b9;--pink:#fa91b9;--core-freq:#88baff;--lime:#b1dc79;--peach:#ffae68;
@@ -27,6 +28,7 @@ color-scheme:dark;--chart-height:72px;--value-height:56px;--value-gap:10px;
 font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif;color:var(--fg);background:var(--bg);font-variant-numeric:tabular-nums}
 :root[data-theme="light"]{color-scheme:light;
   --bg:#f1f5fa;--bg2:#ffffff;--bg3:#e9f1fb;--line:#d8e3ef;--fg:#172a42;--muted:#50647d;
+  --card-hover:var(--bg3);--arc-hover:.85;--room-hover:.3;
   --ok:#087655;--warn:#915100;--crit:#bd3344;
   --blue:#186eb4;--gold:#af6d09;--violet:#7854c8;--mint:#00947b;--pink:#c34f83;--core-freq:#3565b3;--lime:#5d8329;--peach:#da6525;
   --trend-edge:.9;--core-edge:.68;
@@ -124,8 +126,9 @@ section{margin-top:27px}h2{font-size:17px;font-weight:700}
 .arc-plot .empty{display:grid;place-items:center;min-height:100%;text-align:center;font-size:12px;
   padding:0 8px;line-height:1.5;background:transparent}
 #arcBar .part-fill{opacity:.5}
+#arcBar .part:hover .part-fill{opacity:var(--arc-hover)}
 #arcBar .room .part-fill{opacity:0}
-#arcBar .room:hover .part-fill{opacity:.3}
+#arcBar .room:hover .part-fill{opacity:var(--room-hover)}
 #arcBar .warn{color:var(--warn)}
 .arc-foot{display:flex;align-items:baseline;gap:6px 16px;padding-top:10px;border-top:1px solid var(--line);
   margin-top:11px;line-height:1.65}
@@ -141,7 +144,6 @@ section{margin-top:27px}h2{font-size:17px;font-weight:700}
   border-top:1px solid var(--line);font-size:13px;line-height:20px;min-height:35px}
 button.summary-foot{font-family:inherit;width:100%;color:inherit;background:transparent;cursor:pointer;
   border-width:1px 0 0;font-weight:500;border-radius:0 0 12px 12px}
-button.summary-foot:hover{background:var(--bg3)}
 button.summary-foot:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
 button.summary-foot:after{content:"";width:7px;height:7px;transform:rotate(45deg);margin:-4px 3px 0 1px;
   border-right:1.6px solid var(--muted);border-bottom:1.6px solid var(--muted)}
@@ -214,8 +216,11 @@ summary::-webkit-details-marker{display:none}
 .disk summary:after{content:"";position:absolute;right:20px;top:50%;width:7px;height:7px;
   border:solid var(--muted);border-width:0 1.6px 1.6px 0;transform:translateY(-70%) rotate(45deg)}
 .disk[open] summary:after{transform:translateY(-30%) rotate(225deg)}
-.disk summary:hover{background:var(--bg3);border-radius:12px}
-.disk[open] summary:hover{border-radius:12px 12px 0 0}
+/* Highlight one card, including its details, without moving the plot. */
+:is(.summary-panel,.tile,#arcBody,.disk,#coreBody:not(:has(.tile:hover))):hover{
+  background:var(--card-hover)}
+/* Keep the outer border unchanged. Only the dividers inside the card need more contrast. */
+:root[data-theme="dark"] :is(.summary-panel,#arcBody,.disk):hover > *{--line:#3d627e}
 .disk summary:focus-visible{outline:2px solid var(--blue);outline-offset:-2px;border-radius:12px}
 .cell{min-width:0;overflow-wrap:anywhere}.cell small{display:block;margin-bottom:3px}.cell strong{font-size:15px;font-weight:600}
 .disk summary .cell:first-child strong{font-weight:700}
@@ -546,12 +551,14 @@ const trendData=new WeakMap();
 const axisMax={'%':100,'GHz':4.7,'RPM':8000,'°C':100};
 // Smooth only the plotted series. Keep the range and end readings anchored,
 // and feather each correction into its neighbours to avoid a new sharp tip.
-function smoothTrace(y){
+function smoothTrace(y,keepFlat=false){
   if(y.length<5)return y;
   const last=y.length-1,lo=Math.min(...y),hi=Math.max(...y);
   const at=i=>y[Math.min(last,Math.max(0,i))];
   const soft=y.map((v,i)=>(at(i-2)+4*at(i-1)+6*v+4*at(i+1)+at(i+2))/16);
-  const anchor=i=>i===0||i===last||y[i]===lo||y[i]===hi;
+  // Keep an idle interval flat, even next to a new latency measurement.
+  const anchor=i=>i===0||i===last||y[i]===lo||y[i]===hi||
+    (keepFlat&&(y[i]===y[i-1]||y[i]===y[i+1]));
   return soft.map((v,i)=>{
     if(anchor(i))return y[i];
     for(const j of [i-1,i+1])if(anchor(j))v+=(y[j]-soft[j])/2;
@@ -572,7 +579,7 @@ function seriesGeometry(history,unit,fixedMax=axisMax[unit],smooth=false){
     let end=first+1;
     while(end<history.length&&Number.isFinite(history[end]))end++;
     const raw=history.slice(first,end).map(v=>42*(1-Math.max(0,Math.min(v,fixedMax))/fixedMax));
-    const values=smooth?smoothTrace(raw):raw;
+    const values=smooth?smoothTrace(raw,unit==='ms'):raw;
     const last=values.length-1;
     // Monotone cubic Hermite tangents on a uniform time axis. A sign
     // change has a horizontal tangent so a bend cannot overshoot its ends.
@@ -1077,7 +1084,7 @@ function summaryNumbers(numbers,items){
     add(stat,'span','key',item.label);
     reading(add(stat,'div','value'),item);
     stat.title=item.error||item.detail;
-    if(item.held)markHeld(stat,item.held);
+    if(item.held)markHeld(stat,item.held,item.unit!=='ms');
   }
 }
 function dashboard(resources={},sensors=[]){
@@ -1130,12 +1137,23 @@ function ioReading(value,places){
   if(value>0&&value<10**(-places))return '<'+(10**(-places)).toFixed(places);
   return ioFormats[places].format(value);
 }
+// Fill forward only. A later measurement must never leak into an earlier gap.
+function latencyHistory(raw,start,lastGood){
+  let last=Number.isFinite(start)?start:null;
+  // Older snapshots only have last_good. Use it for an entirely idle window.
+  if(last===null&&!raw.some(Number.isFinite)&&Number.isFinite(lastGood))last=lastGood;
+  return raw.map(v=>{
+    if(Number.isFinite(v))last=v;
+    return last;
+  });
+}
 function ioItems(group,io={},previous={}){
   // Share the speed scale between read/write and the latency scale between
   // read/write. Load and IOPS have independent scales, even in the same SVG.
   const limits={'MB/s':500,'%':100,ms:1,'次/s':25000};
   const items=group.map(([key,label,unit,color,z,places])=>{
-    const history=io.trend?.[key]??[];
+    const raw=io.trend?.[key]??[];
+    const history=unit==='ms'?latencyHistory(raw,io.latency_start?.[key],previous[key]?.value):raw;
     const dot='var(--'+color+')';
     for(const v of history){
       if(unit!=='%'&&Number.isFinite(v)){
@@ -1145,14 +1163,15 @@ function ioItems(group,io={},previous={}){
     const held=Number.isFinite(io[key])?null:previous[key];
     const placeholder=unit==='ms'&&Number.isFinite(io.iops)?
       (key==='read_ms'?'等待读取':'等待写入'):'待采样';
+    const value=Number.isFinite(io[key])?io[key]:held?.value??(unit==='ms'?history.at(-1):null);
     return {key,label,unit,z,history,places,dot,color:dot,
-            held,placeholder,value:ioReading(held?.value??io[key],places)};
+            held,placeholder,value:ioReading(value,places)};
   });
   for(const item of items){
     item.max=limits[item.unit];
     item.detail=item.label+' · 量程 0–'+number(item.max)+' '+item.unit;
     if(item.key==='iops')item.detail+=' · 每秒完成的读取和写入请求数';
-    if(item.unit==='ms')item.detail+=' · 本周期无对应请求时保留上次有效延迟';
+    if(item.unit==='ms')item.detail+=' · 缺测时沿用上次有效延迟';
     if(item.key==='busy_pct')item.detail+=' · 设备忙碌时间占比';
   }
   return items;
@@ -1205,9 +1224,9 @@ function fitDiskNames(){
     }
   }
 }
-function markHeld(node,sample){
+function markHeld(node,sample,underline=true){
   if(!sample)return;
-  node.className+=' held';
+  if(underline)node.className+=' held';
   const when=new Date(sample.at*1000).toLocaleString('zh-CN',{hour12:false});
   node.title=(node.title?node.title+' · ':'')+'上次有效读数 '+when;
 }
