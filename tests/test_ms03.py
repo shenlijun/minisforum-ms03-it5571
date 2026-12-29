@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "monitor"))
 import monitor
 import smart
+import diskio
 
 
 class Package(unittest.TestCase):
@@ -90,7 +91,7 @@ esac""")
         for unsafe in ("hwmon_pwm", ".write =", "ec_write(", "debugfs", "module_param(force"):
             self.assertNotIn(unsafe, src.read_text())
         self.assertIn('AUTOINSTALL="yes"', (src.parent / "dkms.conf").read_text())
-        for file in ("smart.py", "monitor.py", "dashboard.html", "favicon.svg"):
+        for file in ("smart.py", "monitor.py", "diskio.py", "dashboard.html", "favicon.svg"):
             self.assertEqual((ROOT / "monitor" / file).read_bytes(),
                              (self.pkg / "usr/lib/minisforum-monitor" / file).read_bytes())
 
@@ -187,6 +188,50 @@ esac""")
         self.assertEqual(data["cpu_model"], "Intel(R) Core(TM) Ultra 7 255H")
         (self.fs / "proc/cpuinfo").unlink()
         self.assertEqual(app.snapshot()["cpu_model"], data["cpu_model"])
+
+    def test_server_uptime(self):
+        root = self.fs / "sys"
+        boot = 1767225600
+        seconds = 26 * 86400 + 8 * 3600 + 36 * 60 + 12
+        self.write("proc/uptime", f"{seconds}.99 987654321.50")
+        self.write("proc/stat", f"cpu  10 0 0 20 0 0 0 0\ncpu0 10 0 0 20 0 0 0 0\nbtime {boot}\nprocesses 400")
+        with patch.object(monitor.time, "time", return_value=boot + seconds + 1):
+            for _ in range(2):
+                # A new collector must not reset the displayed host uptime.
+                data = json.loads(monitor.serialize(monitor.Monitor(root).snapshot()))
+                self.assertEqual(data["uptime_seconds"], seconds)
+                self.assertEqual(data["boot_time_local"],
+                                 time.strftime("%Y-%m-%d %H:%M:%S %z", time.localtime(boot)))
+                self.assertEqual(data["resources"]["cpu"]["logical_cpus"], 1)
+
+    def test_server_uptime_fallbacks(self):
+        proc = self.fs / "proc"
+        boot = 1767225600
+        local = time.strftime("%Y-%m-%d %H:%M:%S %z", time.localtime(boot))
+        self.assertEqual(monitor.host_uptime(proc, f"btime {boot}", boot + 62), (62, local))
+        self.assertEqual(monitor.host_uptime(proc, "", boot), (None, None))
+        for invalid in ("-1", "NaN", "inf", "122x", "1.2.3", " "):
+            self.write("proc/uptime", invalid)
+            self.assertEqual(monitor.host_uptime(proc, f"btime {boot+1}", boot), (None, None))
+        self.write("proc/uptime", "0.09 1.00")
+        self.assertEqual(monitor.host_uptime(proc, "", boot), (0, local))
+        self.write("proc/uptime", "62.05 500.00")
+        self.assertEqual(monitor.host_uptime(proc, "bad", boot + 62), (62, local))
+
+    def test_server_boot_timezone(self):
+        script = """
+import monitor,sys,time
+from pathlib import Path
+time.tzset()
+print(monitor.host_uptime(Path(sys.argv[1]),'btime 1767225600',1767225610)[1])
+"""
+        for zone, expected in [("UTC0", "2026-01-01 00:00:00 +0000"),
+                               ("CST-8", "2026-01-01 08:00:00 +0800"),
+                               ("EST5", "2025-12-31 19:00:00 -0500")]:
+            result = subprocess.run([sys.executable, "-B", "-c", script, str(self.fs / "proc")],
+                cwd=self.pkg / "usr/lib/minisforum-monitor", env={**os.environ, "TZ":zone},
+                text=True, capture_output=True, check=True, timeout=10)
+            self.assertEqual(result.stdout.strip(), expected)
 
     def test_missing_cpu_model(self):
         self.assertEqual(monitor.Monitor(self.fs / "sys").snapshot()["cpu_model"], "")
@@ -310,7 +355,8 @@ esac""")
         self.assertEqual(m.snapshot()["resources"]["memory"],
                          dict(total_bytes=8 << 30, used_bytes=2 << 30,
                               available_bytes=6 << 30, percent=25, trend=[25],
-                              breakdown=None, breakdown_trend=[None]))
+                              breakdown=None, breakdown_trend=[None],
+                              total_trend_bytes=[8 << 30], available_trend_bytes=[6 << 30]))
         for info in ("MemTotal: 1 kB", "MemTotal: 1 kB\nMemAvailable: 2 kB",
                      "MemTotal: 0 kB\nMemAvailable: 0 kB"):
             self.write("proc/meminfo", info)
@@ -318,72 +364,239 @@ esac""")
         self.write("proc/meminfo", "MemTotal: 10 kB\nMemAvailable: 0 kB")
         self.assertEqual(m.snapshot()["resources"]["memory"]["percent"], 100)
 
+    def test_memory_history_in_bytes(self):
+        m = monitor.Monitor(self.fs / "sys")
+        for i in range(123):
+            total = (2**26 if i<60 else 2**27) + 27
+            self.write("proc/meminfo",f"MemTotal: {total} kB"+("" if i==8 else f"\nMemAvailable: {7000000+i} kB"))
+            self.write("proc/spl/kstat/zfs/arcstats", "" if i<9 or i==42 else f"size 4 {12345678+i}")
+            snap = m.snapshot()["resources"]
+        mem = snap["memory"]
+        for key in ("trend","total_trend_bytes","available_trend_bytes"):
+            self.assertEqual(len(mem[key]),120)
+        self.assertEqual(len(snap["arc"]["trend"]),120)
+        for j in range(120):
+            i = j+3
+            self.assertEqual(mem["total_trend_bytes"][j], ((2**26 if i<60 else 2**27)+27)*1024)
+            self.assertEqual(mem["available_trend_bytes"][j],None if i==8 else (7000000+i)*1024)
+            self.assertEqual(snap["arc"]["trend"][j],None if i<9 or i==42 else 12345678+i)
+        self.assertEqual(mem["total_trend_bytes"][-1]-mem["available_trend_bytes"][-1],mem["used_bytes"])
+        self.assertEqual(mem["trend"][-1],mem["trend"][-2])
+        self.assertNotEqual(mem["available_trend_bytes"][-1],mem["available_trend_bytes"][-2])
+
     def test_memory_composition(self):
         m = monitor.Monitor(self.fs / "sys")
-        def sample(free=1024, available=4096, cache=4096, shared=1024, slab=1024):
+        def sample(free=1024, available=4096, cache=4096, shared=1024, slab=3072):
             self.write("proc/meminfo", f"MemTotal: 16384 kB\nMemFree: {free} kB\n"
                        f"MemAvailable: {available} kB\nCached: {cache} kB\n"
-                       f"Shmem: {shared} kB\nBuffers: 512 kB\nSReclaimable: {slab} kB\n"
-                       "SwapCached: 7000 kB\nSwapTotal: 12345 kB\nKReclaimable: 8192 kB")
+                       f"Shmem: {shared} kB\nBuffers: 512 kB\nSlab: {slab} kB\n"
+                       "AnonPages: 6144 kB\nSReclaimable: 1024 kB\nSUnreclaim: 2048 kB\n"
+                       "SwapCached: 0 kB\nSwapTotal: 12345 kB\nKReclaimable: 1280 kB")
             return m.snapshot()["resources"]["memory"]
         first = sample()
-        expected = dict(regular_bytes=9728*1024, shared_bytes=1024*1024,
-                        buffers_bytes=512*1024, cache_bytes=4096*1024, free_bytes=1024*1024)
+        expected = dict(anon_bytes=6144*1024, shared_bytes=1024*1024,
+                        buffer_cache_bytes=3584*1024, arc_bytes=None,
+                        residual_bytes=4608*1024, free_bytes=1024*1024)
+        self.assertEqual(first["details"], dict(
+            buffers_bytes=512*1024, cache_bytes=3072*1024, slab_reclaimable_bytes=1024*1024,
+            slab_unreclaimable_bytes=2048*1024))
         self.assertEqual(first["breakdown"], expected)
-        self.assertEqual(sum(expected.values()), first["total_bytes"])
+        self.assertEqual(sum(v for v in expected.values() if v is not None), first["total_bytes"])
         self.assertEqual(first["percent"],75)
         self.assertEqual(sample(available=12000)["breakdown"],expected)
         self.assertIsNone(sample(cache=0,shared=3000)["breakdown"])
         self.assertIsNone(sample(free=16000)["breakdown"])
-        self.assertEqual(sample()["breakdown_trend"],[expected,expected,None,None,expected])
+        bad=sample(slab=3071)
+        self.assertEqual(bad["breakdown"], expected)
+        self.assertNotIn("slab_reclaimable_bytes", bad["details"])
+        self.assertEqual(sample()["breakdown_trend"],[expected,expected,None,None,expected,expected])
         for free in range(125):
             row = sample(free=free)
-            self.assertEqual(sum(row["breakdown"].values()),row["total_bytes"])
+            self.assertEqual(sum(v for v in row["breakdown"].values() if v is not None),row["total_bytes"])
         self.assertEqual(len(row["breakdown_trend"]),120)
         self.assertEqual(row["breakdown_trend"][0]["free_bytes"],5*1024)
         self.assertEqual(row["breakdown_trend"][-1],row["breakdown"])
+
+    def memory_files(self, orders=None):
+        self.write("proc/meminfo", "MemTotal: 16384 kB\nMemFree: 1024 kB\n"
+                   "MemAvailable: 4096 kB\nCached: 4096 kB\nShmem: 1024 kB\n"
+                   "AnonPages: 6144 kB\nSlab: 3072 kB\nSUnreclaim: 2048 kB\n"
+                   "Buffers: 512 kB\nSReclaimable: 1024 kB\nPageTables: 64 kB\n"
+                   "SecPageTables: 32 kB\nVmallocUsed: 320 kB\nKernelStack: 16 kB\n"
+                   "Percpu: 123 kB\nKReclaimable: 2048 kB")
+        self.write("proc/spl/kstat/zfs/arcstats", "size 4 3145728\nabd_chunk_waste_size 4 4096")
+        return self.write("proc/spl/kstat/zfs/abdstats",
+                          "scatter_data_size 4 1048576\nscatter_chunk_waste 4 4096\n"
+                          "linear_data_size 4 100000\n" + (orders if orders is not None else
+                          "scatter_order_0 4 64\nscatter_order_1 4 64\nscatter_order_2 4 16"))
+
+    def test_memory_direct_pages_and_vmalloc(self):
+        path = self.memory_files()
+        monitor_instance = monitor.Monitor(self.fs / "sys")
+        row = monitor_instance.snapshot()["resources"]["memory"]
+        self.assertEqual(row["abd_status"], "ok")
+        self.assertEqual(row["percent"], 75)
+        parts = row["breakdown"]
+        self.assertEqual(row["details"]["page_tables_bytes"], 96 << 10)
+        self.assertEqual(row["details"]["vmalloc_bytes"], 320 << 10)
+        self.assertEqual(row["details"]["abd_bytes"], 1 << 20)
+        self.assertEqual(parts, dict(anon_bytes=6144 << 10, shared_bytes=1024 << 10,
+                                     buffer_cache_bytes=3584 << 10, arc_bytes=3 << 20,
+                                     residual_bytes=1536 << 10, free_bytes=1024 << 10))
+        self.assertEqual(sum(parts.values()), row["total_bytes"])
+        path.unlink()
+        row = monitor_instance.snapshot()["resources"]["memory"]
+        self.assertEqual(row["abd_status"], "unavailable")
+        self.assertNotIn("abd_bytes", row["details"])
+        self.assertEqual(row["breakdown"], parts)
+        self.assertEqual(row["breakdown_trend"], [parts, parts])
+        path.with_name("arcstats").unlink()
+        row = monitor_instance.snapshot()["resources"]["memory"]
+        self.assertNotIn("abd_status", row)
+        self.assertIsNone(row["breakdown"]["arc_bytes"])
+        self.assertEqual(row["breakdown"]["residual_bytes"], 4608 << 10)
+        self.assertEqual(row["breakdown_trend"][-2],parts)
+
+    def test_combined_ignores_reference_counters(self):
+        self.memory_files()
+        m = monitor.Monitor(self.fs / "sys")
+        first = m.snapshot()["resources"]["memory"]
+        self.write("proc/meminfo", "MemTotal: 16384 kB\nMemFree: 1024 kB\n"
+                   "MemAvailable: 4096 kB\nCached: 4096 kB\nShmem: 1024 kB\n"
+                   "AnonPages: 6144 kB\nBuffers: 512 kB\nVmallocUsed: 5400 kB")
+        new = m.snapshot()["resources"]["memory"]
+        self.assertEqual(new["breakdown"], first["breakdown"])
+        self.assertEqual(new["details"]["vmalloc_bytes"], 5400 << 10)
+        self.assertNotIn("page_tables_bytes", new["details"])
+
+    def test_memory_abd_retry_and_no_stale_data(self):
+        path = self.memory_files()
+        read = smart.read
+        valid = read(path)
+        # Same byte sum and padding, but a different allocation distribution.
+        changed = valid.replace("_0 4 64", "_0 4 66").replace("_1 4 64", "_1 4 63")
+        m = monitor.Monitor(self.fs / "sys")
+        for data, status in (([valid, changed, valid, valid], "ok"),
+                             ([valid, changed]*3, "changed")):
+            reads = []
+            def fake(file):
+                reads.append(file.name)
+                if file.name == "abdstats":
+                    return data.pop(0)
+                return read(file)
+            with patch.object(smart, "read", side_effect=fake):
+                memory = m.snapshot()["resources"]["memory"]
+            self.assertEqual(data, [])
+            self.assertNotIn("vmallocinfo", reads)
+            self.assertNotIn("allocinfo", reads)
+            self.assertEqual(reads.count("arcstats"), reads.count("meminfo"))
+            self.assertEqual(memory["abd_status"], status)
+            self.assertEqual(len(memory["breakdown_trend"]), 1 if status=="ok" else 2)
+            self.assertEqual(memory["breakdown"]["residual_bytes"], 1536 << 10)
+            self.assertEqual(memory["breakdown"]["arc_bytes"], 3 << 20)
+            self.assertEqual("abd_bytes" in memory["details"], status=="ok")
+
+    @patch.object(monitor.time, "sleep")
+    def test_abd_invalid_fallback(self, sleep):
+        m = monitor.Monitor(self.fs / "sys")
+        path = self.memory_files()
+        original = path.read_text()
+        for data in (original+"scatter_order_0 4 64", original+"scatter_order_4 4 0",
+                     original.replace("4 1048576", "4 1044480"),
+                     original.replace("4 64","4 -1"), original.replace("4 64","2 64"),
+                     original.replace("4 64","4 18446744073709551616"),
+                     original.replace("_0 4","_00 4"),
+                     original.replace("scatter_chunk_waste","missing")):
+            path.write_text(data)
+            item=m.snapshot()["resources"]["memory"]
+            self.assertEqual(item["abd_status"], "invalid")
+            self.assertNotIn("abd_bytes", item["details"])
+            self.assertEqual(item["breakdown"]["residual_bytes"], 1536 << 10)
+        path.write_text(original.replace("4 1048576","4 16777216").replace("_2 4 16","_2 4 976"))
+        self.assertEqual(m.snapshot()["resources"]["memory"]["abd_status"],"out_of_range")
+        path.write_text(original)
+        path.with_name("arcstats").write_text("size 4 1\nabd_chunk_waste_size 4 0")
+        self.assertEqual(m.snapshot()["resources"]["memory"]["abd_status"],"invalid")
+        path.write_text("scatter_chunk_waste 4 0\nscatter_data_size 4 4096\nscatter_order_0 4 0")
+        self.assertEqual(m.snapshot()["resources"]["memory"]["details"]["abd_bytes"],0)
 
     def test_zfs_arc_breakdown(self):
         m = monitor.Monitor(self.fs / "sys")
         self.write("proc/meminfo", "MemTotal: 67108864 kB\nMemFree: 8388608 kB\n"
                    "MemAvailable: 16777216 kB\nCached: 10485760 kB\nShmem: 2097152 kB\n"
+                   "AnonPages: 16777216 kB\nSlab: 3145728 kB\nSUnreclaim: 2097152 kB\n"
                    "Buffers: 1048576 kB\nSReclaimable: 1048576 kB\n")
         name = "proc/spl/kstat/zfs/arcstats"
         header = ("16 1 0x01 135 6480 0 0\nname   type  data\nc 4 100\nc_min 4 20\n"
                   "c_max 4 500\nl2_size 4 100000000000\ncompressed_size 4 900\n")
         def sample():
-            return m.snapshot()["resources"]["memory"]
+            return m.snapshot()["resources"]
         original = sample()
-        parts = original["breakdown"]
-        self.assertNotIn("arc_bytes", parts)
-        for amount in (12 * 2**30 + 17, 0, parts["regular_bytes"]):
+        self.assertNotIn("arc",original)
+        parts = original["memory"]["breakdown"]
+        self.assertIsNone(parts["arc_bytes"])
+        self.assertEqual(parts["buffer_cache_bytes"],9 << 30)
+        self.assertEqual(parts["residual_bytes"],29 << 30)
+        for amount in (12 * 2**30 + 17, 0, parts["residual_bytes"], parts["residual_bytes"]+1, 80*2**30):
             self.write(name, header + f"  size\t 4    {amount}  \ndata_size 4 300\n")
             row = sample()
-            self.assertEqual(row["breakdown"], dict(parts, arc_bytes=amount,
-                             regular_bytes=parts["regular_bytes"] - amount))
-            self.assertEqual(sum(row["breakdown"].values()), row["total_bytes"])
-            self.assertEqual(row["breakdown_trend"][-1], row["breakdown"])
+            delta = parts["residual_bytes"] - amount
+            expected = dict(parts,arc_bytes=amount,residual_bytes=delta) if delta>=0 else None
+            self.assertEqual(row["memory"]["breakdown"],expected)
+            self.assertEqual(row["memory"]["breakdown_trend"][-1],expected)
+            self.assertEqual(row["arc"]["counters_bytes"],dict(
+                c=100,c_min=20,c_max=500,size=amount,data_size=300))
+            self.assertEqual(row["arc"]["trend"][-1],amount)
+            self.assertIsNone(row["arc"]["size_minus_eight_parts_bytes"])
             for key in ("percent", "used_bytes", "available_bytes", "total_bytes"):
-                self.assertEqual(row[key], original[key])
+                self.assertEqual(row["memory"][key], original["memory"][key])
         for bad in ("", "size 4 -1", "size 4 NaN", "size 4 3.0", "size 4",
                     "size 4 12 34", "size 4 10\nsize 4 20", "size 4 " + "9"*5000,
-                    "size 4 18446744073709551616", f"size 4 {parts['regular_bytes']+1}"):
-            self.write(name, header + bad)
-            self.assertEqual(sample()["breakdown"], parts)
+                    "size 4 18446744073709551616", "size 2 55"):
+            self.write(name,header+bad)
+            row=sample()
+            self.assertIsNone(row["arc"]["counters_bytes"].get("size"))
+            self.assertEqual(row["memory"]["breakdown"],parts)
         (self.fs / name).unlink()
-        self.assertEqual(sample()["breakdown"], parts)
+        self.assertEqual(sample()["arc"]["counters_bytes"],{})
         self.write(name, header + "size 4 4096")
-        recovered = sample()
-        self.assertEqual(recovered["breakdown"]["arc_bytes"], 4096)
-        self.assertEqual(recovered["breakdown_trend"][1]["arc_bytes"], 12 * 2**30 + 17)
+        self.assertEqual(sample()["arc"]["trend"][1],12*2**30+17)
+        (self.fs / name).unlink()
+        for _ in range(119):
+            row=sample()
+        self.assertIn("arc",row)
+        self.assertNotIn("arc",sample())
+
+    def test_zfs_arc_exact_deltas_and_missing_memory(self):
+        m=monitor.Monitor(self.fs/"sys")
+        name="proc/spl/kstat/zfs/arcstats"
+        # Include a zero L2 header and a non-page-aligned object counter.
+        counters=dict(data_size=4096,metadata_size=2048,hdr_size=128,l2_hdr_size=0,
+                      dbuf_size=510,dnode_size=512,bonus_size=200,abd_chunk_waste_size=24)
+        total=sum(counters.values())
+        counters.update(size=total,arc_meta_used=total-4096-24,overhead_size=77,l2_size=8888)
+        def sample():
+            self.write(name,"".join(f"{k} 4 {v}\n" for k,v in counters.items()))
+            r=m.snapshot()["resources"]
+            self.assertIsNone(r["memory"]["breakdown"])
+            return r["arc"]
+        arc=sample()
+        self.assertEqual(arc["size_minus_eight_parts_bytes"],0)
+        self.assertEqual(arc["size_minus_data_meta_and_waste_bytes"],0)
+        counters["size"]-=1
+        self.assertEqual(sample()["size_minus_eight_parts_bytes"],-1)
+        del counters["l2_hdr_size"]
+        self.assertIsNone(sample()["size_minus_eight_parts_bytes"])
+        self.assertEqual(sample()["size_minus_data_meta_and_waste_bytes"],-1)
 
     def test_memory_components_missing(self):
         m = monitor.Monitor(self.fs / "sys")
         self.write("proc/meminfo","MemTotal: 1000 kB\nMemFree: 800 kB\nCached: 80 kB\n"
-                   "Shmem: 0 kB\nBuffers: 0 kB\nSReclaimable: 0 kB")
+                   "Shmem: 0 kB\nBuffers: 0 kB\nSReclaimable: 0 kB\n"
+                   "AnonPages: 20 kB\nSlab: 0 kB\nSUnreclaim: 0 kB")
         data=m.snapshot()["resources"]["memory"]
         self.assertIsNone(data["percent"])
-        self.assertEqual(data["breakdown"]["regular_bytes"],120*1024)
+        self.assertEqual(data["breakdown"]["residual_bytes"],100*1024)
         self.write("proc/meminfo","MemTotal: 1000 kB\nMemAvailable: 600 kB\nCached: 900 kB")
         data=m.snapshot()["resources"]["memory"]
         self.assertIsNone(data["breakdown"])
@@ -457,6 +670,224 @@ esac""")
         with patch.object(monitor, "ip_info", side_effect=[[link], []]):
             self.assertRaises(ValueError, monitor.lan_address)
 
+    def test_disk_io_live_intervals(self):
+        root = self.fs / "sys"
+        stat = self.write("sys/block/nvme1n1/stat",
+                          "50 1 200 40 20 2 400 90 3 1500 3000 4 5 6 7 8 9")
+        self.write("sys/block/nvme1n1/diskseq", "18")
+        for name in ("nvme1n1p1", "dm-0", "zd0", "loop0", "sda1"):
+            self.write(f"sys/block/{name}/stat", "0 " * 17)
+        m = monitor.Monitor(root)
+        m.smart = dict(smart_at=42, disks=list(smart.devices(root)), smart_error="")
+        self.assertEqual(len(m.smart["disks"]), 1)
+        def tick(at):
+            with patch.object(diskio.time, "monotonic", return_value=at):
+                snapshot = m.snapshot()
+                self.assertEqual(snapshot["smart_at"], 42)
+                self.assertNotIn("io", m.smart["disks"][0])
+                return snapshot["disks"][0]["io"]
+        # Monotonic 2.5 s interval, not a hard-coded 5 s. Ignore in-flight,
+        # merges, flush, discard and queue time. Rate units are decimal MB/s.
+        first = tick(10)
+        self.assertEqual(first["trend"]["iops"], [None])
+        stat.write_text("150 44 25200 65 70 71 10400 120 0 2125 4209 17 8 9 10 11 12")
+        new = tick(12.5)
+        self.assertEqual({k: new[k] for k in diskio.FIELDS}, dict(
+            read_mbps=5.12, write_mbps=2.048, read_ms=0.25, write_ms=0.6,
+            busy_pct=25, iops=60))
+        self.assertEqual(new["trend"]["iops"], [None, 60])
+        idle = tick(17.5)
+        for key in ("read_mbps", "write_mbps", "busy_pct", "iops"):
+            self.assertEqual(idle[key], 0)
+        self.assertIsNone(idle["read_ms"])
+        self.assertIsNone(idle["write_ms"])
+        self.assertEqual(new["trend"]["read_ms"], [None, .25])
+        stat.write_text("151 44 25208 65 70 71 10400 120 0 7128 4300")
+        read = tick(22.5)
+        self.assertEqual(read["busy_pct"], 100)
+        self.assertEqual(read["read_ms"], 0)
+        self.assertIsNone(read["write_ms"])
+        self.assertEqual(read["iops"], .2)
+        # Broken counters and a reset create gaps, never negative spikes.
+        for at, line in ((27.5,"0 "*17),(32.5,"invalid"),(37.5,"0 "*11)):
+            stat.write_text(line)
+            self.assertTrue(all(v is None for k,v in tick(at).items() if k!="trend"))
+        self.assertEqual(tick(42.5)["iops"],0)
+        self.write("sys/block/nvme1n1/diskseq", "19")
+        # The old SMART scan no longer identifies this device.
+        with patch.object(diskio.time, "monotonic", return_value=45):
+            self.assertEqual(m.snapshot()["disks"], [])
+        m.smart["disks"] = list(smart.devices(root))
+        self.assertEqual(tick(47.5)["trend"]["iops"], [None])
+        for i in range(121):
+            last = tick(52.5 + 5*i)
+        self.assertTrue(all(len(curve)==120 for curve in last["trend"].values()))
+        stat.unlink()
+        self.assertIsNone(tick(662.5)["busy_pct"])
+        self.assertEqual(set(diskio.read_groups(root)),{"/dev/nvme1"})
+
+    def test_last_good_io(self):
+        self.write("sys/block/nvme0n1/diskseq", "7")
+        path = self.write("sys/block/nvme0n1/stat", "0 " * 11)
+        app = monitor.Monitor(self.fs / "sys")
+        app.smart.update(disks=list(smart.devices(app.root)), smart_at=90)
+
+        def tick(at):
+            with patch.object(diskio.time, "monotonic", return_value=at), \
+                    patch.object(diskio.time, "time", return_value=at):
+                return app.snapshot()["disks"][0]
+
+        first = tick(100)
+        self.assertNotIn("last_good", first)
+        self.assertNotIn("_block", first)
+        path.write_text("20 0 4000 5 10 0 1000 10 0 50 50")
+        active = tick(105)
+        self.assertNotIn("last_good", active)
+        idle = tick(110)
+        self.assertEqual(idle["last_good"]["io"], {
+            "read_ms": {"at": 105, "value": 0.25},
+            "write_ms": {"at": 105, "value": 1.0}})
+        self.assertEqual(idle["io"]["iops"], 0)
+        self.assertIsNone(idle["io"]["read_ms"])
+        self.assertEqual(idle["io"]["trend"]["read_ms"], [None, 0.25, None])
+        # Retain zero on a failed sample, without moving the original timestamp.
+        path.write_text("missing")
+        failed = tick(115)
+        self.assertEqual(failed["last_good"]["io"]["iops"], {"value": 0, "at": 110})
+        self.assertEqual(failed["last_good"]["io"]["read_ms"]["at"], 105)
+        self.assertIsNone(failed["io"]["iops"])
+        path.write_text("21 0 4020 5 10 0 1000 10 0 60 60")
+        tick(120)
+        path.write_text("22 0 4022 5 10 0 1000 10 0 64 64")
+        resumed = tick(125)
+        self.assertEqual(resumed["io"]["read_ms"], 0)
+        self.assertEqual(list(resumed["last_good"]["io"]), ["write_ms"])
+        latest = tick(130)
+        self.assertEqual(latest["last_good"]["io"]["read_ms"], {"value": 0, "at": 125})
+        self.assertEqual(idle["last_good"]["io"]["read_ms"]["value"], 0.25)
+        # Last good remains independent of the 120-point trend buffer.
+        for i in range(122):
+            latest = tick(135 + 5*i)
+        self.assertTrue(all(v is None for v in latest["io"]["trend"]["read_ms"]))
+        self.assertEqual(latest["last_good"]["io"]["write_ms"], {"value": 1, "at": 105})
+        self.assertNotIn("last_good", app.smart["disks"][0])
+
+    def test_partial_smart_failure_and_replacement(self):
+        self.write("sys/block/nvme0n1/diskseq", "20")
+        self.write("sys/block/nvme0n1/stat", "0 " * 11)
+        app = monitor.Monitor(self.fs / "sys")
+
+        def scan(at, **kwargs):
+            d, = smart.devices(app.root)
+            d.update(**kwargs)
+            app.smart.update(smart_at=at, disks=[d])
+            return app.snapshot()["disks"][0]
+
+        scan(300, serial="AAA", model="NVMe A", capacity=2000000000000,
+             pcie_link="4.0 ×4", temp=37, hours=12, state="ok",
+             metrics={"cycles": 4, "hot_minutes": 0})
+        row = scan(600, state="error", notes=["读取超时"], metrics={"cycles": 5})
+        self.assertEqual(row["state"], "error")
+        self.assertEqual(row["notes"], ["读取超时"])
+        self.assertIsNone(row["serial"])
+        self.assertIsNone(row["temp"])
+        self.assertEqual(row["last_good"]["fields"]["serial"], {"at": 300, "value": "AAA"})
+        self.assertEqual(row["last_good"]["fields"]["pcie_link"]["value"], "4.0 ×4")
+        self.assertEqual(row["last_good"]["metrics"], {"hot_minutes": {"at": 300, "value": 0}})
+        row = scan(900, temp=0, serial="AAA", state="crit", metrics={"hot_minutes": None})
+        self.assertEqual(row["state"], "crit")
+        self.assertNotIn("temp", row["last_good"]["fields"])
+        self.assertEqual(row["last_good"]["fields"]["hours"]["at"], 300)
+        self.assertEqual(row["last_good"]["metrics"]["cycles"], {"at": 600, "value": 5})
+        row = scan(1200, state="idle")
+        self.assertEqual(row["last_good"]["fields"]["temp"], {"at": 900, "value": 0})
+        row = scan(1500, serial="BBB", state="unknown")
+        self.assertNotIn("last_good", row)
+        self.assertEqual(row["io"]["trend"]["iops"], [None])
+        self.write("sys/block/nvme0n1/diskseq", "21")
+        self.assertEqual(app.snapshot()["disks"], [])
+        self.assertEqual(app.disk_io.last, {})
+        self.assertNotIn("last_good", scan(1800, state="error"))
+
+    def test_previous_values_do_not_cross_disks(self):
+        for name in ("sda", "sdb"):
+            self.write(f"sys/block/{name}/diskseq", "1" if name=="sda" else "2")
+            self.write(f"sys/block/{name}/stat", "0 " * 11)
+        app = monitor.Monitor(self.fs / "sys")
+        first, second = smart.devices(app.root)
+        app.smart.update(smart_at=300, disks=[dict(first, temp=32), dict(second, temp=46)])
+        app.snapshot()
+        app.smart.update(smart_at=600, disks=[second, first])
+        rows = app.snapshot()["disks"]
+        self.assertEqual([d["last_good"]["fields"]["temp"]["value"] for d in rows], [46, 32])
+        app.smart["disks"] = []
+        app.snapshot()
+        self.assertEqual(app.disk_io.last, {})
+
+    def test_disk_io_multiple_namespaces(self):
+        root = self.fs / "sys"
+        a = self.write("sys/block/nvme0n1/stat","0 "*17)
+        b = self.write("sys/block/nvme0n2/stat","0 "*17)
+        initial = diskio.read_groups(root)["/dev/nvme0"]
+        a.write_text("10 0 100 10 0 0 0 0 0 100 120")
+        b.write_text("30 0 200 60 30 0 400 75 0 200 210")
+        final = diskio.read_groups(root)["/dev/nvme0"]
+        result = diskio.interval(initial, final, 5)
+        self.assertEqual(result["read_ms"], 1.75)
+        self.assertEqual(result["write_ms"], 2.5)
+        self.assertEqual(result["read_mbps"], .03072)
+        self.assertEqual(result["write_mbps"], .04096)
+        self.assertEqual(result["iops"], 14)
+        self.assertIsNone(result["busy_pct"])
+        self.assertFalse(diskio.interval(initial,final,0))
+        b.write_text("0 "*17)
+        self.assertEqual(diskio.interval(initial, diskio.read_groups(root)["/dev/nvme0"],5)["busy_pct"],2)
+        self.write("sys/block/nvme0n3/stat", "0 "*17)
+        self.assertEqual(diskio.interval(initial, diskio.read_groups(root)["/dev/nvme0"],5),{})
+
+    def test_disk_io_multipath(self):
+        root = self.fs / "sys"
+        sub = "sys/devices/virtual/nvme-subsystem/nvme-subsys6"
+        self.write("sys/devices/nvme4/serial","NVME-1")
+        self.link(sub+"/nvme4","sys/devices/nvme4")
+        self.link("sys/block/nvme6n1/device",sub)
+        self.write("sys/block/nvme6n1/stat","0 "*17)
+        self.write("sys/block/sda/stat","0 "*17)
+        self.assertEqual(set(diskio.read_groups(root)),{"/dev/nvme4","/dev/sda"})
+        self.write("sys/devices/nvme5/serial","NVME-2")
+        self.link(sub+"/nvme5","sys/devices/nvme5")
+        all_paths=diskio.read_groups(root)
+        for dev in ("/dev/nvme4","/dev/nvme5"):
+            self.assertFalse(diskio.interval(all_paths[dev],all_paths[dev],5))
+
+    def test_hot_minutes(self):
+        self.write("block/nvme0n1/size","1")
+        for w,c,expected in ((10,2,12),(0,0,0),(None,3,None),(1,None,None),
+                             (False,5,None),(-3,3,None),("no",2,None)):
+            d, = smart.devices(self.fs)
+            nv = {"warning_temp_time":w,"critical_comp_time":c}
+            smart.parse(d,{"smart_status":{"passed":True},
+                "nvme_smart_health_information_log":nv},0)
+            self.assertEqual(d["metrics"]["hot_minutes"],expected)
+            self.assertEqual(d["state"],"ok")
+
+    def test_pcie_negotiated(self):
+        base="devices/pci0000:00/0000:00:1d.0/0000:03:00.0"
+        self.write("devices/pci0000:00/0000:00:1d.0/current_link_speed","8.0 GT/s PCIe")
+        self.write(base+"/nvme/nvme2/serial","NVME-X")
+        self.link("class/nvme/nvme2",base+"/nvme/nvme2")
+        self.write("block/nvme2n1/size","1")
+        self.write(base+"/max_link_width","8")
+        self.write(base+"/max_link_speed","32.0 GT/s PCIe")
+        for speed,lanes,link in [("16.0 GT/s PCIe","4","4.0 ×4"),
+                                 ("8 GT/s PCIe","2","3.0 ×2"),
+                                 ("2.5 GT/s","1","1.0 ×1"),
+                                 ("Unknown","4",None),("8 GT/s","0",None)]:
+            self.write(base+"/current_link_speed",speed)
+            self.write(base+"/current_link_width",lanes)
+            d,=smart.devices(self.fs)
+            self.assertEqual(d["pcie_link"],link)
+
     def test_smart(self):
         for ns in ("nvme0n1", "nvme0n2", "sda1", "loop0"):
             self.write("block/" + ns + "/size", "1")
@@ -526,7 +957,7 @@ esac""")
     def test_section_headings(self):
         html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
         self.assertEqual(re.findall(r"<h2>(.*?)</h2>", html),
-                         ["系统信息", "硬盘健康"])
+                         ["系统信息", "硬盘信息"])
         for name in ("fanCount", "tempCount", "diskCount", "kind+'Count'"):
             self.assertNotIn(name, html)
         self.assertIn('id="smartTime"', html)
@@ -551,22 +982,138 @@ esac""")
         self.assertLess(panel.index('<h3>CPU信息</h3>'),panel.index('id="cpuNumbers"'))
         self.assertLess(panel.index('id="cpuNumbers"'),panel.index('id="cpuPlot"'))
 
-    def test_memory_bar_layout(self):
+    def test_memory_area_layout(self):
         html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
         css = "".join(html.split("<style>")[1].split("</style>")[0].split())
-        self.assertLess(html.index('id="memoryPlot"'), html.index('id="memoryNumbers"'))
-        self.assertLess(html.index('id="memoryNumbers"'), html.index('id="memoryPercent"'))
-        self.assertIn(".memory-bar{height:26px;margin-top:12px;border-radius:0;overflow:hidden}", css)
-        self.assertIn(".memory-legend{display:flex;flex-wrap:wrap;justify-content:center;", css)
-        self.assertIn(".memory-legend.stat{flex:00calc(100%/3);align-items:center", css)
-        self.assertIn(".memory-legend.key{justify-content:center;", css)
-        self.assertIn(".memory-legend.value{display:flex;align-items:baseline;justify-content:center;", css)
-        self.assertIn(".memory-legend.key:before{width:9px;height:9px;border-radius:50%", css)
+        self.assertLess(html.index('id="memoryPercent"'), html.index('id="memoryNumbers"'))
+        self.assertNotIn('memoryNote', html)
+        self.assertNotIn('已用含 ARC', html)
+        self.assertLess(html.index('id="memoryNumbers"'), html.index('id="memoryPlot"'))
+        self.assertIn('class="stat-row" id="memoryNumbers"',html)
+        self.assertIn('class="reading" id="memoryPlot"',html)
+        self.assertIn('#cpuPlot,#memoryPlot{flex:10var(--plot-height);position:relative}',css)
+        self.assertNotIn('memory-legend',html)
+        self.assertNotIn('memoryBands',html)
+        self.assertIn(".memory-bar{height:22px;margin-top:9px;border-radius:0;overflow:hidden}", css)
         for selector in (":root{", ':root[data-theme="light"]{'):
             theme = css.split(selector,1)[1].split("}",1)[0]
-            names = ["regular","shared","buffers","cache","arc","free"]
-            colors = [theme.split("--mem-"+k+":",1)[1].split(";",1)[0] for k in names]
-            self.assertEqual(len(set(colors)),6)
+            colors = []
+            for k in ("total","used","arc","available"):
+                colors.append(theme.split("--mem-"+k+":",1)[1].split(";",1)[0])
+                self.assertIn(".stat."+k+".key:before{background:var(--mem-"+k+")}",css)
+                if k!="total":
+                    opacity = float(theme.split("--mem-"+k+"-alpha:",1)[1].split(";",1)[0])
+                    self.assertTrue(0<opacity<1)
+            self.assertEqual(len(set(colors)),4)
+
+    def test_one_arc_view(self):
+        html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
+        for key in ("arcSeparate","arcCombined","arcMode","ms03.arcView","arcFallback",
+                    "arcPlot","arcPercent","arcFill","arcSize","ARC 独立","ARC 合并","独立显示"):
+            self.assertNotIn(key,html)
+        self.assertIn('id="arcDetails"',html)
+        self.assertIn('id="arcBody"',html)
+        self.assertEqual(html.count('class="memory-bar"'),1)
+
+    def test_arc_detail_layout(self):
+        html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
+        css = "".join(html.split("<style>")[1].split("</style>")[0].split())
+        self.assertNotIn("八项合计与当前 ARC 一致",html)
+        self.assertNotIn('id="arcCheck"',html)
+        toggle = html.split('id="arcDetails"',1)[1].split('</button>',1)[0]
+        self.assertIn('<small class="expand">查看详情</small>',toggle)
+        self.assertIn('<small class="collapse">收起详情</small>',toggle)
+        body = html.split('id="arcBody" hidden>',1)[1].split('id="resources"',1)[0]
+        self.assertIn('<h3>ZFS ARC 详情</h3>',body)
+        names = re.findall('id="(arc[A-Z][a-z]+)"', body)
+        self.assertEqual(names,["arcParts","arcRatio","arcBar","arcLimits","arcAccounting","arcHeadroom"])
+        self.assertIn('class="memory-bar" id="arcBar"',body)
+        self.assertIn('.arc-layout{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))',css)
+        self.assertIn('.arc-legend{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))',css)
+        self.assertIn('.arc-layout{grid-template-columns:minmax(0,1fr)',css.split('@media(max-width:879px){')[1])
+        self.assertIn('.arc-legend{grid-template-columns:repeat(2,minmax(0,1fr))',css.split('@media(max-width:540px){')[1])
+        for root in (":root{",':root[data-theme="light"]{'):
+            palette = dict(re.findall(r"--([\w-]+):(#[0-9a-f]{6})",css.split(root)[1].split("}")[0]))
+            tokens = ['mem-arc','mem-used','mem-buffer_cache','arc-l2','mem-available',
+                      'arc-dnode','arc-bonus','arc-waste','mem-free']
+            self.assertEqual(len(set(palette[key] for key in tokens)),9)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js exercises the packaged dashboard")
+    def test_arc_detail_values_and_limits(self):
+        html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
+        script = html.split("<script>")[1].split("</script>")[0].rsplit("refresh();",1)[0]
+        checks = r"""
+const assert=require('node:assert/strict');
+class Element {
+  constructor(){this.children=[];this.style={setProperty(k,v){this[k]=v}}}
+  setAttribute(k,v){this[k]=v}
+  append(e){this.children.push(e)}
+  replaceChildren(){this.children=[]}
+}
+const nodes={},document={getElementById:id=>nodes[id]??=new Element(),
+  createElement:()=>new Element(),createElementNS:()=>new Element()};
+const GiB=2**30,MiB=2**20;
+const sample={size:16*GiB,c_min:GiB,c:24*GiB,c_max:48*GiB,
+  data_size:10*GiB,metadata_size:2*GiB,hdr_size:256*MiB,l2_hdr_size:0,
+  dbuf_size:GiB,dnode_size:GiB,bonus_size:768*MiB,abd_chunk_waste_size:GiB};
+function draw(mods={}){
+  arcPanel({counters_bytes:{...sample,...mods}},{},128*GiB);
+  assert.equal(by('arcBar').children.length,1);
+  return by('arcBar').children[0];
+}
+const labels=id=>by(id).children.map(n=>n.children[0].textContent);
+const readings=id=>by(id).children.map(n=>n.children[1].children.map(x=>x.textContent).join(' '));
+const first=draw();
+assert.deepEqual(labels('arcParts'),['数据缓存','元数据缓存','ARC 头部','L2ARC 头部','Dbuf','Dnode','Bonus 缓冲','ABD 对齐损耗']);
+assert.deepEqual(readings('arcParts'),['10.000 GiB','2.000 GiB','256.00 MiB','0 B','1.000 GiB','1.000 GiB','768.00 MiB','1.000 GiB']);
+assert.deepEqual(labels('arcLimits'),['当前','下限','目标','上限']);
+assert.deepEqual(readings('arcLimits'),['16.000 GiB','1.000 GiB','24.000 GiB','48.000 GiB']);
+assert.equal(by('arcTargets').textContent,'ZFS ARC · 占总内存 12.50%');
+assert.equal(by('arcRatio').textContent,'占上限 33.33%');
+assert.equal(by('arcHeadroom').textContent,'距上限 32.000 GiB');
+assert.equal(first.children.length,8);
+assert.equal(first.role,'img');
+assert.ok(first['aria-label'].includes('L2ARC 头部 0 B'));
+const colors=by('arcParts').children.map(n=>n.style['--dot']);
+assert.equal(new Set(colors).size,8);
+const parts=[0,1,2,4,5,6,7];
+let cursor=0;
+for(const [i,seg] of first.children.entries()){
+  const bytes=i<parts.length?sample[arcFields[parts[i]][0]]:32*GiB;
+  assert.equal(seg.fill,i<parts.length?colors[parts[i]]:'var(--mem-free)');
+  assert.equal(+seg.width,100*bytes/sample.c_max);
+  assert.equal(+seg.x,cursor);
+  assert.equal(seg.stroke,undefined);
+  assert.ok(first['aria-label'].includes(seg.children[0].textContent));
+  cursor+=+seg.width;
+}
+assert.ok(Math.abs(cursor-100)<1e-10);
+assert.equal(draw({c:8*GiB,c_min:null}).children.length,8);
+assert.equal(readings('arcLimits')[1],'—');
+assert.equal(draw({l2_hdr_size:1,size:16*GiB+1}).children.length,9);
+assert.equal(draw({c_max:16*GiB}).children.length,7);
+assert.equal(by('arcHeadroom').textContent,'距上限 0 B');
+assert.equal(by('arcRatio').textContent,'占上限 100.00%');
+const zero=draw({...Object.fromEntries(arcFields.map(([k])=>[k,0])),size:0});
+assert.equal(zero.children.length,1);
+assert.equal(zero.children[0].fill,'var(--mem-free)');
+assert.equal(+zero.children[0].width,100);
+assert.equal(by('arcRatio').textContent,'占上限 0.00%');
+for(const n of [null,undefined,-1,0,Number.MAX_SAFE_INTEGER+1]){
+  assert.match(draw({c_max:n}).textContent,/上限暂不可用/);
+  assert.equal(by('arcHeadroom').textContent,'距上限 —');
+  assert.equal(by('arcRatio').textContent,'占上限 —');
+}
+assert.match(draw({c_max:8*GiB}).textContent,/超过上限/);
+assert.equal(by('arcHeadroom').textContent,'超出上限 8.000 GiB');
+assert.match(draw({size:null}).textContent,/当前 ARC 暂不可用/);
+assert.match(draw({hdr_size:null}).textContent,/分项暂不完整/);
+assert.equal(readings('arcParts')[2],'—');
+for(const delta of [-1,1])assert.match(draw({size:sample.size+delta}).textContent,/分项与当前值不符/);
+assert.equal(draw().children.length,8);
+assert.equal(by('arcHeadroom').textContent,'距上限 32.000 GiB');
+"""
+        subprocess.run(["node","-"],input=script+checks,text=True,check=True,timeout=10)
 
     def test_compact_system_section(self):
         html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
@@ -607,7 +1154,7 @@ esac""")
             for key, value in zip(keys, values):
                 self.assertAlmostEqual(float(theme.split("--"+key+"-alpha:",1)[1].split(";",1)[0]),value)
                 self.assertIn("var(--"+key+"-alpha)",html)
-            colors = dict(re.findall(r"--([a-z0-9-]+):(#[0-9a-f]{6})",theme))
+            colors = dict(re.findall(r"--([a-z0-9_-]+):(#[0-9a-f]{6})",theme))
             self.assertEqual(colors["peach"], colors["cpu-temperature"])
             self.assertEqual(colors["mint"], colors["cpu-fan"])
 
@@ -619,7 +1166,7 @@ esac""")
         self.assertIn("--cpu-bg:#273950;",dark)
         self.assertIn("--cpu-bg:#f3f7fc;",light)
         self.assertIn("--memory-bg:#0e192a;",dark)
-        self.assertIn(".memory-bar.empty,#memoryPlot.reading{background:var(--memory-bg,var(--cpu-bg))}",css)
+        self.assertIn("#cpuPlotsvg,#memoryPlotsvg{position:absolute;inset:0}",css)
         self.assertIn("background:var(--cpu-bg)",css.split(".overview.reading{",1)[1].split("}",1)[0])
         self.assertIn('.overview.readingsvg{height:100%;background:transparent;margin:0}',css)
 
@@ -649,7 +1196,7 @@ esac""")
         self.assertIn('查看详情',html)
         self.assertIn('收起详情',html)
         self.assertIn('grid-column:1/-1',css)
-        self.assertIn('#coreDetails[aria-expanded="true"].expand,#coreDetails[aria-expanded="false"].collapse{display:none}',css)
+        self.assertIn('button.summary-foot[aria-expanded="true"].expand,button.summary-foot[aria-expanded="false"].collapse{display:none}',css)
 
     def test_reading_layout(self):
         html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
@@ -843,7 +1390,7 @@ assert.equal(trendData.get(alone)[2].runs.map(run=>run.d).join(''),'');
         checks = r"""
 const assert=require('node:assert/strict');
 class Element {
-  constructor(){this.children=[];this.style={};this.events={}}
+  constructor(){this.children=[];this.style={setProperty(k,v){this[k]=v}};this.events={}}
   setAttribute(k,v){this[k]=v}
   append(e){this.children.push(e)}
   replaceChildren(){this.children=[]}
@@ -871,7 +1418,8 @@ const temp={chip:'coretemp',kind:'temp',channel:'temp1',label:'Package id 0',val
 const fan={kind:'fan',chip:'ms03_it5571',channel:'fan1',trend:[0,4000,8200],value:8200};
 const ssd={...fan,channel:'fan3',value:3000,trend:[0,2510,3000]};
 const data={cpu:{trend:[null,0,25,100],percent:100},frequency:{avg_mhz:5100,trend:[700,1000,2350,5100]},
-  memory:{trend:[20,67.4,90],percent:90}};
+  memory:{trend:[20,67.4,90],percent:90,total_bytes:100*2**30,available_bytes:10*2**30,
+          total_trend_bytes:[100,100,100].map(n=>n*2**30),available_trend_bytes:[80,32,10].map(n=>n*2**30)}};
 dashboard(data,[fan,ssd,temp]);
 const cpu=summary();
 move(cpu,10);
@@ -897,9 +1445,10 @@ for(const id of ['trendDot','frequencyDot','packageDot','fanDot'])assert.equal(b
 assert.equal(tip.textContent,'占用 100.0%\n频率 5.10 GHz\n温度 107.5 °C\n风扇 '+number(8200,' RPM'));
 assert.equal(parseFloat(tip.style.left)+310+tip.offsetWidth,312);
 move(by('memoryPlot').children[0],160);
-assert.equal(tip.textContent,'67.4%');
-assert.ok(Math.abs(parseFloat(dot.style.top)-56*(1-0.674))<1e-6);
-for(const id of ['frequencyDot','packageDot','fanDot'])assert.equal(by(id).hidden,true);
+assert.equal(tip.textContent,'总计 100.00 GiB\n已用 68.00 GiB\nZFS ARC 无数据\n可用 32.00 GiB');
+assert.equal(dot.style.top,'0px');
+assert.ok(Math.abs(parseFloat(by('frequencyDot').style.top)-56*.32)<1e-6);
+for(const id of ['packageDot','fanDot'])assert.equal(by(id).hidden,true);
 move(chart('resources',1),160);
 assert.equal(tip.textContent,number(2510,' RPM'));
 assert.ok(Math.abs(parseFloat(dot.style.top)-56*(1-2510/8000))<1e-6);
@@ -959,75 +1508,98 @@ move(chart('temps'),310);
 assert.equal(tip.textContent,'温度 52 °C · 频率 无数据');
 assert.equal(by('temps').children[0].children[1].children[0].children[2].textContent,'—');
 dashboard({},[temp]);assert.equal(by('coreLegend').hidden,true);
-const sample=(r,s,b,c,f)=>({regular_bytes:r*2**20,shared_bytes:s*2**20,buffers_bytes:b*2**20,
-  cache_bytes:c*2**20,free_bytes:f*2**20});
-const a=sample(400,100,50,200,250),b=sample(500,100,10,190,200);
-const arc={...a,regular_bytes:280*2**20,arc_bytes:120*2**20};
-const zeroArc={...a,arc_bytes:0};
+const MiB=2**20,total=1000*MiB;
+const details={slab_reclaimable_bytes:50*MiB,slab_unreclaimable_bytes:20*MiB,
+    abd_bytes:10*MiB,vmalloc_bytes:5*MiB,page_tables_bytes:5*MiB};
+const memory={total_bytes:total,used_bytes:580*MiB,available_bytes:420*MiB,details,
+    total_trend_bytes:[total,total,total],available_trend_bytes:[500*MiB,400*MiB,420*MiB]};
+const arc={counters_bytes:{size:80*MiB,c:100*MiB,c_min:10*MiB,c_max:200*MiB,abd_chunk_waste_size:MiB},
+    trend:[100*MiB,200*MiB,80*MiB]};
 const memoryBox=by('memoryPlot'), legend=by('memoryNumbers');
 const legendText=()=>legend.children.map(e=>e.children[0].textContent);
 const values=()=>legend.children.map(e=>e.children[1].children.map(k=>k.textContent).join(' '));
-function checkBar(keys,shares){
-  const bar=memoryBox.children[0];
-  assert.equal(memoryBox.className,'memory-bar');
-  assert.equal(bar.viewBox,'0 0 100 1');
-  assert.equal(bar.role,'img');
-  assert.equal(bar.children.length,keys.length);
-  assert.equal(trendData.has(bar),false);
-  let x=0;
-  for(const [i,part] of bar.children.entries()){
-    assert.equal(part.fill,'var(--mem-'+keys[i]+')');
-    assert.equal(+part.x,x);
-    assert.equal(+part.width,shares[i]);
-    assert.equal(+part.height,1);
-    assert.equal(part.stroke,undefined);
-    assert.ok(part.children[0].textContent.endsWith(shares[i].toFixed(1)+'%'));
-    assert.ok(bar['aria-label'].includes(part.children[0].textContent));
-    x+=+part.width;
-  }
-  assert.equal(x,100);
+const chartMem=()=>memoryBox.children[0];
+const bands=()=>chartMem().children;
+dashboard({memory,arc},[]);
+assert.deepEqual(legendText(),['总计','已用','ZFS ARC','可用']);
+assert.deepEqual(values(),['1000.00 MiB','580.00 MiB','80.00 MiB','420.00 MiB']);
+assert.match(legend.children[1].title,/包含.*ZFS ARC/);
+assert.match(legend.children[2].title,/83,886,080 B/);
+assert.match(legend.children[3].title,/MemAvailable/);
+assert.equal(by('memoryPercent').textContent,'占用率 58.00%');
+assert.equal(chartMem().viewBox,'0 0 140 42');
+assert.equal(chartMem().role,'img');
+assert.deepEqual(bands().map(e=>e.fill),['var(--mem-available)','var(--mem-used)','var(--mem-arc)']);
+const edge='M0.00 21.00L70.00 16.80L140.00 17.64';
+const cacheArea='M0.00 37.80L70.00 33.60L140.00 38.64V42H0.00Z';
+assert.equal(bands()[0].d,edge+'V0H0.00Z');
+assert.equal(bands()[1].d,edge+'V42H0.00Z'+cacheArea);
+assert.equal(bands()[2].d,cacheArea);
+for (const path of bands()){
+  assert.equal(path['fill-rule'],'evenodd');
+  assert.equal(path.stroke,undefined);
+  assert.match(path.opacity,/^var\(--mem-.*-alpha\)$/);
 }
-const plainKeys=['regular','shared','buffers','cache','free'];
-const arcKeys=['regular','shared','buffers','cache','arc','free'];
-dashboard({memory:{breakdown:a,percent:58,total_bytes:1000*2**20,used_bytes:580*2**20,
-  available_bytes:420*2**20}},[]);
-assert.deepEqual(legendText(),['常规','共享','缓冲','缓存','空闲']);
-assert.deepEqual(values(),['400 MiB','100 MiB','50 MiB','200 MiB','250 MiB']);
-assert.equal(by('memoryMeta').textContent,'可用 0.41 GiB');
-assert.equal(by('memoryPercent').textContent,'占用率 58.0%');
-checkBar(plainKeys,[40,10,5,20,25]);
-assert.match(legend.children[4].title,/空闲 250 MiB · 25.0%/);
-assert.match(legend.children[4].title,/MemFree/);
+move(chartMem(),160);
+assert.equal(tip.textContent,'总计 1000.00 MiB\n已用 600.00 MiB\nZFS ARC 200.00 MiB\n可用 400.00 MiB');
+assert.equal(by('trendDot').style.top,'0px');
+assert.ok(Math.abs(parseFloat(by('frequencyDot').style.top)-56*.4)<1e-6);
+assert.ok(Math.abs(parseFloat(by('packageDot').style.top)-56*.8)<1e-6);
+assert.equal(by('fanDot').hidden,true);
 assert.deepEqual(capacity(2**30),{value:'1.00',unit:'GiB'});
 assert.deepEqual(capacity(0),{value:'0',unit:'B'});
-assert.equal(memorySample({...a,free_bytes:-1}),null);
-assert.equal(memorySample({...a,shared_bytes:null}),null);
-assert.equal(memorySample(sample(0,0,0,0,0)),null);
-assert.equal(memorySample({...a,arc_bytes:-1}),null);
-memoryPanel({breakdown:arc,breakdown_trend:[a,b,null],percent:58});
-assert.deepEqual(legendText(),['常规','共享','缓冲','缓存','ZFS ARC','空闲']);
-assert.deepEqual(values(),['280 MiB','100 MiB','50 MiB','200 MiB','120 MiB','250 MiB']);
-checkBar(arcKeys,[28,10,5,20,12,25]);
-assert.match(legend.children[4].title,/ZFS ARC 120 MiB · 12.0%/);
-assert.equal(by('memoryPercent').textContent,'占用率 58.0%');
-memoryPanel({breakdown:zeroArc});
-assert.equal(values()[4],'0 B');
-checkBar(plainKeys,[40,10,5,20,25]);
-memoryPanel({breakdown:a,breakdown_trend:[arc,arc,a]});
-assert.equal(values()[4],'—');
-assert.equal(values()[5],'250 MiB');
-checkBar(plainKeys,[40,10,5,20,25]);
-memoryPanel({breakdown:null,breakdown_trend:[arc,null],trend:[10,20]});
-assert.equal(memoryBox.children[0].textContent,'暂无内存分项数据');
-assert.deepEqual(values(),Array(6).fill('—'));
-memoryPanel({breakdown:b,breakdown_trend:[a,b]});
-assert.equal(legend.children.length,5);
-checkBar(plainKeys,[50,10,1,19,20]);
-assert.doesNotMatch(memoryBox.children[0]['aria-label'],/ARC/);
-memoryPanel({breakdown:sample(0,0,0,0,250)});
-checkBar(['free'],[100]);
-memoryPanel({breakdown:sample(250,0,0,0,0)});
-checkBar(['regular'],[100]);
+assert.deepEqual(capacity(3*2**30+2**28,true),{value:'3.25',unit:'GiB'});
+assert.equal(by('arcPanel').hidden,false);
+assert.equal(by('arcTargets').textContent,'ZFS ARC · 占总内存 8.00%');
+by('arcDetails').events.click();
+assert.equal(by('arcBody').hidden,false);
+assert.match(by('arcAccounting').textContent,/可回收 Slab 50 MiB/);
+assert.match(by('arcAccounting').textContent,/10\.000%/);
+assert.match(by('arcAccounting').textContent,/ZFS ABD 10 MiB/);
+memoryPanel(memory,{counters_bytes:{}});
+assert.equal(by('arcBody').hidden,false);
+assert.equal(values()[2],'—');
+assert.equal(by('arcTargets').textContent,'ZFS ARC · 占比暂不可用');
+assert.doesNotMatch(by('arcAccounting').textContent,/10\.000%/);
+assert.equal(bands().length,2);
+assert.equal(bands()[1].d,edge+'V42H0.00Z');
+memoryPanel(memory,{counters_bytes:{size:0},trend:[0,0,0]});
+assert.equal(values()[2],'0 B');
+assert.equal(by('arcTargets').textContent,'ZFS ARC · 占总内存 0.00%');
+assert.deepEqual(trendData.get(chartMem())[2].history,[0,0,0]);
+memoryPanel(memory,{counters_bytes:{size:700*MiB},trend:[null,620*MiB,700*MiB]});
+assert.equal(by('memoryPercent').textContent,'占用率 58.00%');
+assert.equal(values()[1],'580.00 MiB');
+assert.equal(values()[2],'700.00 MiB');
+assert.match(by('arcTargets').textContent,/本次不叠加/);
+assert.equal(bands().length,2);
+assert.equal(bands()[1].d,edge+'V42H0.00Z');
+memoryPanel({...memory,total_trend_bytes:[total,total,total,total,total],
+    available_trend_bytes:[0,0,null,200*MiB,420*MiB]},arc);
+assert.deepEqual(trendData.get(chartMem())[2].history,[null,null,100*MiB,200*MiB,80*MiB]);
+assert.equal(bands()[0].d,'M0.00 0.00L35.00 0.00V0H0.00ZM105.00 8.40L140.00 17.64V0H105.00Z');
+assert.equal(bands()[2].d,'M105.00 33.60L140.00 38.64V42H105.00Z');
+move(chartMem(),160);
+assert.equal(tip.textContent,'总计 1000.00 MiB\n已用 无数据\nZFS ARC 100.00 MiB\n可用 无数据');
+assert.equal(by('packageDot').hidden,true);
+memoryPanel({...memory,total_trend_bytes:[total],available_trend_bytes:[420*MiB]},arc);
+assert.equal(chartMem().textContent,'等待下一次采样');
+memoryPanel({total_bytes:total,available_bytes:total,total_trend_bytes:[total,total],available_trend_bytes:[0,total]});
+assert.deepEqual(values(),['1000.00 MiB','0 B','—','1000.00 MiB']);
+assert.equal(bands()[1].d,'M0.00 0.00L140.00 42.00V42H0.00Z');
+assert.equal(by('arcBody').hidden,true);
+assert.equal(by('arcPanel').hidden,true);
+for(const invalid of [null,undefined,total+1,-1,Infinity]){
+  assert.equal(memoryPoint(total,invalid,null).bytes.used,null);
+}
+const GiB=2**30;
+for(let i=0;i<500;i++){
+  const t=94*GiB-3072*i,a=20*GiB+11003*i;
+  const p=memoryPoint(t,a,17*GiB+i);
+  assert.equal(p.bytes.used+p.bytes.available,t);
+  const cents=k=>Math.round(Number(p.display[k].value)*100);
+  assert.equal(cents('used')+cents('available'),cents('total'));
+}
 by('coreBody').hidden=true;
 by('coreDetails').events.click();
 assert.equal(by('coreDetails')['aria-expanded'],'true');
@@ -1046,6 +1618,166 @@ for(let i=0;i<120;i++){
 """
         subprocess.run(["node", "-"], input=script+checks, text=True, check=True, timeout=10)
 
+    @unittest.skipUnless(shutil.which("node"), "Node.js checks disk charts")
+    def test_live_disk_dashboard(self):
+        html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
+        css = html.split("<style>")[1].split("</style>")[0]
+        name_css = css.split(".disk .disk-id strong{", 1)[1].split("}")[0]
+        for rule in ("white-space:nowrap","overflow:hidden","text-overflow:ellipsis"):
+            self.assertIn(rule, name_css)
+        self.assertNotIn("line-clamp", name_css)
+        self.assertIn("clamp(var(--id-min),var(--model-width,0px),var(--id-max)) repeat(2,minmax(0,1fr))",css)
+        self.assertIn("--id-max:calc(100% - 2 * (var(--disk-gap) + var(--io-min)))",css)
+        script = html.split("<script>")[1].split("</script>")[0].rsplit("refresh();", 1)[0]
+        checks = r"""
+const assert=require('node:assert/strict');
+class E {
+  constructor(tag){
+    this.tag=tag;this.dataset={};this.children=[];this.style={setProperty(k,v){this[k]=v}};
+  }
+  setAttribute(k,v){this[k]=v}
+  replaceChildren(){this.children=[]}
+  append(e){this.children.push(e)}
+  querySelectorAll(selector){
+    if(selector==='.disk-id strong')return this.children.filter(p=>p.tag==='details')
+      .map(p=>p.children[0].children[0].children[1]);
+    return this.children.filter(p=>p.open);
+  }
+  getBoundingClientRect(){return {width:424,height:56,left:80,right:504,top:100,bottom:156}}
+}
+const getComputedStyle=()=>({fontSize:'19px'});
+const els={},document={documentElement:{clientWidth:1200,clientHeight:800},
+    createElement:t=>new E(t),createElementNS:(ns,t)=>new E(t),
+    getElementById:id=>els[id]??=new E(id)};
+const d={device:'/dev/nvme0',kind:'NVMe',model:'Sample',serial:'<serial>',
+         state:'ok',temp:36,capacity:2000000000000,hours:8426,metrics:{cycles:42,hot_minutes:12},
+         pci_bdf:'0000:03:00.0',pcie_link:'4.0 ×4',pcie_path:'/sys/test/long/devices/nvme/nvme0'};
+const stamp=Date.now()/1000;
+const update=(delta=0,rows=[d])=>disks({smart_at:stamp+delta,disks:rows});
+update();
+let panel=by('drives').children[0];
+assert(!panel.open);
+panel.open=true;
+const [head,detail]=panel.children;
+const [ident,grid]=detail.children;
+const labelsOf=p=>p.children.map(c=>c.children[0].textContent);
+const vals=p=>p.children.map(c=>c.children[1].textContent);
+assert.deepEqual(labelsOf(ident),['容量','序列号','总线地址','PCIe 链路','PCIe 路径']);
+assert.deepEqual(vals(ident),['2 TB','<serial>','0000:03:00.0','4.0 ×4',d.pcie_path]);
+assert.deepEqual(labelsOf(grid),['通电时间','通电次数','已用寿命','可用备用空间','备用空间阈值',
+  '异常断电','累计读取','累计写入','介质错误','错误日志条目','严重警告位','高温累计时间']);
+assert.equal(vals(grid)[0],'8,426 h');assert.equal(vals(grid)[11],'12 min');
+const [id,left,right]=head.children;
+const model=id.children[1];
+// A 1250px-wide viewport leaves 1060px for the three columns.
+const idWidth=()=>Math.max(212,Math.min(1060-2*300,parseFloat(by('drives').style['--model-width'])));
+Object.defineProperty(model,'clientWidth',{get:idWidth});
+model.scrollWidth=260;
+fitDiskNames();
+assert.equal(idWidth(),262);
+assert.equal((1060-idWidth())/2,399);
+assert.equal(model.style.fontSize,'');
+model.scrollWidth=518;
+fitDiskNames();
+assert.equal(idWidth(),460);
+assert(parseFloat(model.style.fontSize)>=16&&parseFloat(model.style.fontSize)<17);
+model.scrollWidth=700;
+fitDiskNames();assert.equal(model.style.fontSize,'13px');
+model.scrollWidth=180;
+fitDiskNames();assert.equal(model.style.fontSize,'');assert.equal(idWidth(),212);
+const [lstats,lplot]=left.children, [rstats,rplot]=right.children;
+assert.deepEqual(labelsOf(lstats),['读取速度','写入速度','I/O 负载']);
+assert.deepEqual(labelsOf(rstats),['读取延迟','写入延迟','实时 IOPS']);
+assert.equal(lplot.children[0].textContent,'等待下一次采样');
+assert.equal(lstats.children[0].children[1].children[0].textContent,'待采样');
+const payload={read_mbps:48.8,write_mbps:19.3,busy_pct:14.8,read_ms:.08,write_ms:.21,iops:8426};
+d.io={...payload,trend:Object.fromEntries(Object.entries(payload).map(([k,v])=>[k,[null,v*2,v]]))};
+update();
+assert.equal(by('drives').children[0],panel);
+assert(panel.open);
+for(const plot of [lplot,rplot]){
+  const svg=plot.children[0];
+  assert.equal(svg.tag,'svg');assert.equal(svg.children.length,3);
+  assert(svg.children.every(e=>e.tag==='path'&&e.opacity.startsWith('var(--')&&!e.stroke&&!e.d.includes('NaN')));
+  assert.equal(new Set(svg.children.map(e=>e.fill)).size,3);
+  assert.equal(trendData.get(svg)[0].history.length,2);
+}
+const tip=by('trendTip');
+tip.offsetWidth=160;tip.offsetHeight=60;
+showTrend(rplot.children[0],504,115);
+assert.equal(tip.textContent,'读取延迟 0.08 ms\n写入延迟 0.21 ms\n实时 IOPS 8,426 次/s');
+assert.equal(by('fanDot').hidden,true);
+showTrend(lplot.children[0],80,115);
+assert.equal(tip.textContent,'读取速度 97.6 MB/s\n写入速度 38.6 MB/s\nI/O 负载 29.6%');
+for(const [key,v] of Object.entries({read_mbps:1210,write_mbps:6,iops:162000,read_ms:null,write_ms:7.25})){
+  d.io[key]=v;d.io.trend[key].push(v);
+}
+d.io.trend.busy_pct.push(100);
+update();
+const L=trendData.get(lplot.children[0]), R=trendData.get(rplot.children[0]);
+assert(L[0].max>=1210&&L[0].max===L[1].max&&L[2].max===100);
+assert(R[0].max===R[1].max&&R[1].max>=7.25&&R[2].max>=162000);
+showTrend(rplot.children[0],504,115);
+assert.equal(tip.textContent,'读取延迟 无数据\n写入延迟 7.25 ms\n实时 IOPS 162,000 次/s');
+assert.equal(by('trendDot').hidden,true);
+assert.equal(by('packageDot').hidden,false);
+assert.equal(rstats.children[2].children[1].children[0].textContent,'162,000');
+assert.equal(rstats.children[0].children[1].children[0].textContent,'等待读取');
+const sample=value=>({value,at:stamp});
+d.last_good={io:{read_ms:sample(.08)}};
+update();
+const readStat=()=>rstats.children[0];
+assert.equal(readStat().children[1].children[0].textContent,'0.08');
+assert.match(readStat().className,/held/);
+assert.match(readStat().title,/上次有效读数/);
+assert.match(readStat().title,/量程/);
+assert.equal(trendData.get(rplot.children[0])[0].history.at(-1),null);
+d.io.read_ms=0;d.io.trend.read_ms.push(0);
+delete d.last_good;
+update();
+assert.equal(readStat().children[1].children[0].textContent,'0.00');
+assert(!readStat().className.includes('held'));
+d.metrics.hot_minutes=null;
+update(300);
+panel=by('drives').children[0];
+assert(panel.open);
+assert.equal(vals(panel.children[1].children[1])[11],'未提供');
+const error={...d,model:'',serial:null,pcie_link:null,state:'error',notes:['读取超时'],
+  temp:null,hours:null,metrics:{},last_good:{
+    fields:{temp:sample(36),hours:sample(8426),serial:sample('<serial>'),model:sample('Full model name'),
+            pcie_link:sample('4.0 ×4')},
+    metrics:{hot_minutes:sample(0),cycles:sample(42)}}};
+update(400,[error]);
+panel=by('drives').children[0];
+const identity=panel.children[0].children[0];
+assert.equal(identity.children[1].textContent,'Full model name');
+assert.match(identity.title,/Full model name.*上次有效读数/);
+assert.equal(identity.children[2].children[0].textContent,'SMART 读取失败');
+assert.equal(identity.children[2].children[1].children[1].textContent,'36 °C');
+assert.match(identity.children[2].children[1].title,/上次有效读数/);
+const [attrs,note,metrics]=panel.children[1].children;
+assert.equal(note.textContent,'读取超时');
+assert.equal(vals(attrs)[1],'<serial>');
+assert.equal(vals(attrs)[3],'4.0 ×4');
+assert.equal(vals(metrics)[0],'8,426 h');assert.equal(vals(metrics)[1],'42 次');
+assert.equal(vals(metrics)[11],'0 min');
+assert.match(metrics.children[11].title,/上次有效读数/);
+assert.equal(vals(metrics)[2],'未读取');
+update(500,[d,{...d,device:'/dev/nvme1',model:'Long name'}]);
+const names=by('drives').querySelectorAll('.disk-id strong');
+for(const name of names)Object.defineProperty(name,'clientWidth',{get:idWidth});
+names[0].scrollWidth=226;names[1].scrollWidth=372;fitDiskNames();
+assert.equal(names[0].clientWidth,374);
+assert.equal(names[1].clientWidth,374);
+assert(names.every(name=>name.style.fontSize===''));
+update(600,[{device:'/dev/sda',kind:'ATA',metrics:{reallocated:1,pending:0},notes:['SMART'],state:'warn'}]);
+const sata=by('drives').children[0];
+assert(!sata.open);
+assert.deepEqual(labelsOf(sata.children[1].children[2]),['通电时间','重映射扇区 · 05','待处理扇区 · C5']);
+assert(!diskPlots.has('/dev/nvme0'));
+"""
+        subprocess.run(["node","-"],input=script+checks,text=True,check=True,timeout=10)
+
     def test_trend_contrast(self):
         html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
         themes = [html.split(k, 1)[1].split("}", 1)[0] for k in (":root{", ':root[data-theme="light"]{')]
@@ -1059,7 +1791,7 @@ for(let i=0;i<120;i++){
             return 0.2126 * r + 0.7152 * g + 0.0722 * b
 
         for i, theme in enumerate(themes):
-            palette = dict(re.findall(r"--([a-z0-9-]+):(#[0-9a-f]{6})", theme))
+            palette = dict(re.findall(r"--([a-z0-9_-]+):(#[0-9a-f]{6})", theme))
             self.assertEqual(len({palette[k] for k in inks}), 7)
             def contrast(fg,bg):
                 a,b = sorted([luminance(palette[fg]), luminance(palette[bg])])
@@ -1070,7 +1802,7 @@ for(let i=0;i<120;i++){
             for key in inks:
                 self.assertGreaterEqual(contrast(key,"bg2"),3.0 if i else 4.5,key)
             for key in ("cpu-usage","cpu-frequency","cpu-temperature","cpu-fan",
-                        "mem-regular","mem-shared","mem-buffers","mem-cache","mem-arc","mem-free-dot"):
+                        "mem-used","mem-available","mem-buffer_cache","mem-arc","mem-free-dot","mem-total"):
                 self.assertGreaterEqual(contrast(key,"bg2"),3.0 if i else 4.5,key)
 
     @unittest.skipUnless(shutil.which("node"), "Node.js runs the dashboard check at release time")
@@ -1081,7 +1813,7 @@ for(let i=0;i<120;i++){
         checks = """
 const assert=require("node:assert/strict");
 class Element {
-  constructor(){this.children=[];this.dataset={}}
+  constructor(){this.children=[];this.dataset={};this.style={setProperty(k,v){this[k]=v}}}
   setAttribute(k,v){this[k]=v}
   append(e){this.children.push(e)}
   replaceChildren(){this.children=[]}
@@ -1111,7 +1843,8 @@ const gpu=temp('xe',1,'GPU');
 const sources=[{...fan(3),value:2510},{...fan(2),value:1750},{...fan(1),label:'fan1',value:2103},pkg,acpi];
 const r={cpu:{percent:0,logical_cpus:16,trend:[25,null,0]},
   frequency:{avg_mhz:3250,min_mhz:800,max_mhz:5100,trend:[3000,3250]},
-  memory:{percent:25,total_bytes:8*2**30,used_bytes:2*2**30,trend:[25,25]}};
+  memory:{percent:25,total_bytes:8*2**30,used_bytes:2*2**30,available_bytes:6*2**30,trend:[25,25],
+    total_trend_bytes:[8*2**30,8*2**30],available_trend_bytes:[6*2**30,6*2**30]}};
 dashboard();
 assert.deepEqual(values(),['—','—','—','—']);
 assert.equal(by('cpuPlot').children[0].className,'empty');
@@ -1132,8 +1865,9 @@ assert.deepEqual(values(),['0.0','3.25','51',number(2103)]);
 assert.match(by('cpuMeta').textContent,/16 个逻辑 CPU/);
 assert.match(by('frequencyRange').textContent,/0.80–5.10 GHz/);
 const [board,ssd]=by('resources').children;
-assert.equal(by('memoryTotal').textContent,'已用 2.00 / 8.00 GiB');
-assert.equal(pathsOf(by('memoryPlot').children[0])[1].d,'M0.00 31.50L140.00 31.50');
+assert.deepEqual(labels('memoryNumbers'),['总计','已用','ZFS ARC','可用']);
+assert.equal(by('memoryPercent').textContent,'占用率 25.00%');
+assert.equal(by('memoryPlot').children[0].children[1].d,'M0.00 31.50L140.00 31.50V42H0.00Z');
 assert.equal(topEdge(ssd),'M0.00 35.07L140.00 35.18');
 assert.equal(topEdge(board),'M0.00 21.00L140.00 20.58');
 assert.equal(ssd.children[1].children[0].children[0].textContent,number(2510));
@@ -1207,12 +1941,12 @@ const render=t=>disks({smart_at:t,disks:[disk]});
 render(1);
 const panel=()=>by('drives').children[0];
 const info=()=>panel().children[1].children[0].children.map(e=>e.children[1].textContent);
-assert.deepEqual(info(),[disk.serial,disk.pci_bdf,disk.pcie_path]);
+assert.deepEqual(info(),['未提供',disk.serial,disk.pci_bdf,'未提供',disk.pcie_path]);
 panel().open=true;
 disk.serial=disk.pci_bdf=disk.pcie_path=null;
 render(2);
 assert.equal(panel().open,true);
-assert.deepEqual(info(),['—','—','—']);
+assert.deepEqual(info(),Array(5).fill('未提供'));
 // Refresh from a new snapshot, a missing model and a pre-upgrade snapshot.
 const snapshot={host:'pve01',product:'MS-03',board:'PTWSA',time:Date.now()/1000,
                 sensors:[],smart_at:0,disks:[]};
@@ -1246,6 +1980,36 @@ const setTimeout=()=>{};
         worker.start()
         self.addCleanup(http.shutdown)
         return http, status
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js checks uptime in the shipped page")
+    def test_uptime_display(self):
+        html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
+        header = html.split("<header>")[1].split("</header>")[0]
+        self.assertLess(header.index("开机时长"), header.index('id="live"'))
+        self.assertIn('id="uptime" hidden',header)
+        for key in ("upDays","upHours","upMinutes"):
+            self.assertEqual(header.count('id="'+key+'"'),1)
+        script = html.split("<script>")[1].split("</script>")[0].rsplit("refresh();",1)[0]
+        checks = """
+const assert=require('node:assert/strict'),nodes={};
+const document={getElementById:id=>nodes[id]??={}};
+const boot='2026-01-01 08:00:00 +0800';
+for(const [sec,expected] of [
+  [0,'0/0/0'],[59,'0/0/0'],[60,'0/0/1'],[3599,'0/0/59'],[3600,'0/1/0'],
+  [86399,'0/23/59'],[86400,'1/0/0'],[26*86400+8*3600+36*60+12,'26/8/36'],
+  [1234*86400+1,'1234/0/0'],[1,'0/0/0']]){
+  showUptime(sec,boot);
+  assert.equal(by('uptime').hidden,false);
+  assert.ok(by('uptime').title.includes(boot));
+  assert.equal(['upDays','upHours','upMinutes'].map(k=>by(k).textContent).join('/'),expected);
+}
+for(const missing of [null,undefined,NaN,-1,'10',1.5]){
+  showUptime(missing,boot);
+  assert.equal(by('uptime').hidden,true);
+  assert.equal(by('uptime').title,'');
+}
+"""
+        subprocess.run(["node","-"],input=script+checks,text=True,check=True,timeout=10)
 
     def test_host_clock(self):
         # Change TZ in isolated processes, not in the HTTP worker threads.

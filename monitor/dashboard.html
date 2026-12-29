@@ -16,9 +16,11 @@ color-scheme:dark;--chart-height:72px;--value-height:56px;--value-gap:10px;
 --plot-tint:9%;--sensor-alpha:.64;
 --cpu-usage:#50baff;--cpu-frequency:#aa8bff;--cpu-temperature:#ffae68;--cpu-fan:#3fe0b9;
 --cpu-bg:#273950;--memory-bg:#0e192a;
+--mem-used-alpha:.65;--mem-arc-alpha:.76;--mem-available-alpha:.32;
 --usage-alpha:.70;--frequency-alpha:.62;--temperature-alpha:.64;--fan-alpha:.68;
---mem-regular:#40c9a1;--mem-shared:#b29af8;--mem-buffers:#5dbaff;--mem-cache:#f6c267;--mem-arc:#f38aaf;
+--mem-used:#40c9a1;--mem-available:#b29af8;--mem-buffer_cache:#f6c267;--mem-total:#90a6c4;--mem-arc:#7badff;
 --mem-free:#405470;--mem-free-dot:#849ab6;
+--arc-l2:#abc0da;--arc-dnode:#56d1e5;--arc-bonus:#ff966f;--arc-waste:#f282af;
 --guide:rgba(215,233,255,.52);--tip:#101c2d;--tip-border:#486480;--shadow:#02081380;
 font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif;color:var(--fg);background:var(--bg);font-variant-numeric:tabular-nums}
 :root[data-theme="light"]{color-scheme:light;
@@ -28,9 +30,11 @@ font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif;color:var(--fg);background
   --plot-tint:7%;--sensor-alpha:.46;
   --cpu-usage:#1777cf;--cpu-frequency:#7953d4;--cpu-temperature:#da6525;--cpu-fan:#00947b;
   --cpu-bg:#f3f7fc;
+  --mem-used-alpha:.49;--mem-arc-alpha:.67;--mem-available-alpha:.21;
   --usage-alpha:.51;--frequency-alpha:.41;--temperature-alpha:.36;--fan-alpha:.45;
-  --mem-regular:#12987d;--mem-shared:#9163d9;--mem-buffers:#2784d6;--mem-cache:#cd8112;--mem-arc:#cf5484;
+  --mem-used:#12987d;--mem-available:#9163d9;--mem-buffer_cache:#cd8112;--mem-total:#6e86a5;--mem-arc:#4078d2;
   --mem-free:#e5ebf3;--mem-free-dot:#8493aa;
+  --arc-l2:#7388a3;--arc-dnode:#2cacc6;--arc-bonus:#de7752;--arc-waste:#ce5486;
   --guide:rgba(23,42,66,.44);--tip:#ffffff;--tip-border:#b8cbde;--shadow:#142d4c24}
 *{box-sizing:border-box}body,h1,h2,h3,p{margin:0}main{max-width:1250px;margin:auto;padding:0 30px 36px}
 header,.row,footer{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
@@ -38,6 +42,26 @@ header{padding:23px 0;border-bottom:1px solid var(--line)}h1{font-size:19px;font
 .brand{display:flex;gap:13px;align-items:center;min-width:0}.logo{flex:none}#host{overflow-wrap:anywhere}
 .sub,small,footer{font-size:13px;color:var(--muted)}#live{color:var(--ok)}#live.bad,.crit{color:var(--crit)}
 #live:before{content:"";display:inline-block;width:8px;height:8px;background:currentColor;border-radius:50%;margin-right:7px}
+.header-tools{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px;max-width:100%;margin-left:auto}
+.header-tools .row{gap:13px}
+#uptime:not([hidden]){display:inline-flex;align-items:center;gap:8px;line-height:20px;
+  border-right:1px solid var(--line);padding-right:18px;white-space:nowrap}
+#uptime svg{color:#58c8e7;flex:none}
+:root[data-theme="light"] #uptime svg{color:#1185a8}
+#uptime .elapsed{display:inline-flex;align-items:baseline;gap:7px;margin-left:2px}
+#uptime b{color:var(--fg);font-size:15px;font-weight:600;margin-right:4px}
+@media(max-width:970px){
+  .header-tools{width:100%;justify-content:space-between}
+  #uptime:not([hidden]){border:0;padding-right:0}
+}
+@media(max-width:630px){
+  .header-tools .row{width:100%;gap:8px}
+}
+@media(max-width:355px){
+  .header-tools{font-size:12px}
+  #uptime .elapsed{gap:5px}
+  #uptime b{font-size:14px}
+}
 #theme{font:inherit;color:var(--fg);background:var(--bg2);border:1px solid var(--line);
   border-radius:7px;padding:5px 7px;cursor:pointer}
 #theme:hover{background:var(--bg3)}
@@ -61,47 +85,64 @@ section{margin-top:27px}h2{font-size:17px;font-weight:700}
 .stat.frequency .key:before{background:var(--cpu-frequency)}
 .stat.package .key:before{background:var(--cpu-temperature)}
 .stat.fan .key:before{background:var(--cpu-fan)}
-.stat.regular .key:before{background:var(--mem-regular)}
-.stat.shared .key:before{background:var(--mem-shared)}
-.stat.buffers .key:before{background:var(--mem-buffers)}
-.stat.cache .key:before{background:var(--mem-cache)}
+.stat.total .key:before{background:var(--mem-total)}
+.stat.used .key:before{background:var(--mem-used)}
 .stat.arc .key:before{background:var(--mem-arc)}
+.stat.available .key:before{background:var(--mem-available)}
 .stat .value{font-size:12px;line-height:26px;height:26px}
 .stat .value .unit{margin-left:4px}
 .stat b{font-size:22px;font-weight:600;line-height:26px}
-/* Current physical RAM. Match the summary inset and center each label and
-   each reading as a unit. A five-item legend has a centered last pair. */
-.memory-overview{padding-bottom:9px}
-.memory-bar{height:26px;margin-top:12px;border-radius:0;overflow:hidden}
+/* Match the two overview plots, including when units wrap on small screens. */
+.summary-panel .overview{display:flex;flex-direction:column}
+#cpuPlot,#memoryPlot{flex:1 0 var(--plot-height);position:relative}
+#cpuPlot svg,#memoryPlot svg{position:absolute;inset:0}
+.memory-bar{height:22px;margin-top:9px;border-radius:0;overflow:hidden}
 .memory-bar svg{display:block;width:100%;height:100%;shape-rendering:crispEdges}
-.memory-bar .empty{font-size:13px;color:var(--muted)}
-.memory-bar .empty,#memoryPlot.reading{background:var(--memory-bg,var(--cpu-bg))}
-.memory-legend{display:flex;flex-wrap:wrap;justify-content:center;row-gap:11px;margin-top:14px}
-.memory-legend .stat{flex:0 0 calc(100% / 3);align-items:center;min-width:0;gap:2px}
-.memory-legend .stat+.stat:before{left:0;height:32px}
-.memory-legend .stat:nth-child(4):before{display:none}
-.memory-legend .key{justify-content:center;gap:6.5px;line-height:16px}
-.memory-legend .key:before{width:9px;height:9px;border-radius:50%;opacity:1}
-.memory-legend .free .key:before{background:var(--mem-free-dot)}
-.memory-legend .value{display:flex;align-items:baseline;justify-content:center;gap:5.5px;
+.memory-bar .empty{font-size:13px;color:var(--muted);background:var(--memory-bg,var(--cpu-bg))}
+.arc-legend .stat{align-items:center;min-width:0;gap:2px}
+.arc-legend .stat+.stat:before{left:0;height:32px}
+.arc-legend .key{justify-content:center;gap:6px;line-height:16px}
+.arc-legend .key:before{width:9px;height:9px;border-radius:50%;opacity:1}
+.arc-legend .value{display:flex;align-items:baseline;justify-content:center;gap:5px;
   height:24px;line-height:24px;font-variant-numeric:tabular-nums}
-.memory-legend b{font-size:19px;line-height:24px}
-.memory-legend .value .unit{margin:0}
+.arc-legend .value .unit{margin:0}
+/* The two halves line up with the insets of the CPU and memory cards above. */
+.arc-layout{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));position:relative;
+  column-gap:calc(2 * var(--inset) + 14px)}
+.arc-layout:before{content:"";position:absolute;inset:4px auto 3px 50%;width:1px;background:var(--line)}
+.arc-layout h3{font-size:15px;font-weight:700}
+.arc-legend{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));row-gap:10px}
+.arc-legend .stat:nth-child(4n+1):before,#arcLimits .key:before{display:none}
+.arc-legend .key:before{background:var(--dot)}
+.arc-legend b{font-size:17px;line-height:24px}
+#arcParts{margin-top:10px}
+.arc-usage{display:grid;grid-template-rows:auto 42px auto;gap:10px;align-items:center;min-width:0}
+#arcBar{margin:0}
+#arcBar .empty{display:block;padding:0;text-align:center;font-size:12px;line-height:1.5}
+#arcBar .warn{color:var(--warn)}
+.arc-foot{display:flex;align-items:baseline;gap:6px 16px;padding-top:10px;border-top:1px solid var(--line);
+  margin-top:11px;line-height:1.65}
+#arcAccounting{min-width:0;overflow-wrap:anywhere}
+#arcHeadroom{white-space:nowrap;margin-left:auto}
+#arcHeadroom.available:before{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;
+  background:var(--mem-free-dot);margin-right:6px}
 .overview .reading{display:block;min-width:0;height:var(--plot-height);background:var(--cpu-bg);
   border-radius:0;overflow:hidden}
 .overview .reading svg{height:100%;background:transparent;margin:0}
 .overview .empty{display:grid;height:100%;place-items:center;padding:0}
 .summary-foot{display:flex;align-items:center;gap:8px;padding:7px var(--inset);
   border-top:1px solid var(--line);font-size:13px;line-height:20px;min-height:35px}
-#coreDetails{font-family:inherit;width:100%;color:inherit;background:transparent;cursor:pointer;
+button.summary-foot{font-family:inherit;width:100%;color:inherit;background:transparent;cursor:pointer;
   border-width:1px 0 0;font-weight:500;border-radius:0 0 12px 12px}
-#coreDetails:hover{background:var(--bg3)}
-#coreDetails:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
-#coreDetails:after{content:"";width:7px;height:7px;transform:rotate(45deg);margin:-4px 3px 0 1px;
+button.summary-foot:hover{background:var(--bg3)}
+button.summary-foot:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
+button.summary-foot:after{content:"";width:7px;height:7px;transform:rotate(45deg);margin:-4px 3px 0 1px;
   border-right:1.6px solid var(--muted);border-bottom:1.6px solid var(--muted)}
-#coreDetails[aria-expanded="true"]:after{transform:rotate(225deg);margin-top:4px}
+button.summary-foot[aria-expanded="true"]:after{transform:rotate(225deg);margin-top:4px}
 .summary-foot small{font-weight:400;margin-left:auto}
-#coreDetails[aria-expanded="true"] .expand,#coreDetails[aria-expanded="false"] .collapse{display:none}
+#arcDetails small{white-space:nowrap}
+#arcPanel:not([hidden]) + #memoryFoot{display:none}
+button.summary-foot[aria-expanded="true"] .expand,button.summary-foot[aria-expanded="false"] .collapse{display:none}
 .core-body{grid-column:1/-1;padding:12px var(--inset) 14px}
 .core-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:2px 0 12px}
 #temps{grid-template-columns:repeat(4,minmax(0,1fr))}
@@ -143,21 +184,66 @@ section{margin-top:27px}h2{font-size:17px;font-weight:700}
 .unit{color:var(--muted);margin-left:6px}
 .empty,#diskNote,#warning{padding:13px 0;color:var(--muted);font-size:14px}
 #warning,#diskNote,.warn{color:var(--warn)}#warning:empty,#diskNote:empty{display:none}
-#drives{margin-top:12px;display:grid;gap:10px}.disk summary{display:grid;grid-template-columns:minmax(0,2fr) 1fr .8fr 1fr 1fr 20px;gap:14px;align-items:center;cursor:pointer;padding:16px 18px;list-style:none}
-summary::-webkit-details-marker{display:none}.disk summary:after{content:"⌄";color:var(--muted);font-size:20px;justify-self:end}
-.disk[open] summary:after{transform:rotate(180deg)}.disk summary:hover{background:var(--bg3);border-radius:12px}
-.detail{border-top:1px solid var(--line);padding:14px 18px 18px}.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px 20px}
+#drives{margin-top:12px;display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
+.disk{--stat-gap:17px;--iops:#5ad1ef;--rd-alpha:.71;--wr-alpha:.71;--load-alpha:.70;
+  --rl-alpha:.80;--wl-alpha:.74;--io-alpha:.66}
+:root[data-theme="light"] .disk{--iops:#078ab9;--rd-alpha:.60;--wr-alpha:.62;--load-alpha:.59;
+  --rl-alpha:.74;--wl-alpha:.66;--io-alpha:.52}
+/* Reserve equal space for both charts. All rows follow the widest model. */
+.disk summary{position:relative;display:grid;--disk-gap:32px;--id-min:212px;--io-min:300px;
+  --id-max:calc(100% - 2 * (var(--disk-gap) + var(--io-min)));
+  grid-template-columns:clamp(var(--id-min),var(--model-width,0px),var(--id-max)) repeat(2,minmax(0,1fr));
+  gap:12px var(--disk-gap);align-items:center;cursor:pointer;padding:15px 46px 15px 18px;list-style:none}
+summary::-webkit-details-marker{display:none}
+.disk summary:after{content:"";position:absolute;right:20px;top:50%;width:7px;height:7px;
+  border:solid var(--muted);border-width:0 1.6px 1.6px 0;transform:translateY(-70%) rotate(45deg)}
+.disk[open] summary:after{transform:translateY(-30%) rotate(225deg)}
+.disk summary:hover{background:var(--bg3);border-radius:12px}
+.disk[open] summary:hover{border-radius:12px 12px 0 0}
+.disk summary:focus-visible{outline:2px solid var(--blue);outline-offset:-2px;border-radius:12px}
+.cell{min-width:0;overflow-wrap:anywhere}.cell small{display:block;margin-bottom:3px}.cell strong{font-size:15px;font-weight:600}
 .disk summary .cell:first-child strong{font-weight:700}
-.cell{min-width:0;overflow-wrap:anywhere}.cell small{display:block;margin-bottom:3px}.cell strong{font-size:15px;font-weight:570}
-.identity{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,2.5fr);gap:12px 20px;padding-bottom:14px;margin-bottom:14px;border-bottom:1px solid var(--line)}
-.identity strong{font-size:14px;line-height:1.5;font-weight:400;user-select:all}
-@media(max-width:950px){.identity{grid-template-columns:repeat(2,minmax(0,1fr))}.identity .cell:last-child{grid-column:1/-1}}
-@media(max-width:500px){.identity{grid-template-columns:minmax(0,1fr)}}
-.ok{color:var(--ok)}.idle,.unknown{color:var(--muted)}.detail p{margin:0 0 11px;overflow-wrap:anywhere}
+.disk-id{position:relative;display:flex;flex-direction:column;justify-content:space-between;
+  gap:5px;align-self:stretch;min-width:0;padding-bottom:7px}
+.disk-id:after{content:"";position:absolute;top:0;bottom:0;right:-12px;width:1px;background:var(--line)}
+.disk .disk-id small{margin:0;line-height:1.25}
+.disk .disk-id strong{display:block;min-width:0;max-width:100%;font-size:19px;line-height:1.3;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;user-select:all}
+.disk .held>strong,.disk .held>b,.disk .held>.value b{
+  text-decoration:underline dotted var(--muted);text-underline-offset:3px}
+.disk .stat .value b.pending{font-size:13px;color:var(--muted);font-weight:500}
+.disk .cell .unreported{font-size:13px;color:var(--muted);font-weight:500}
+.drive-health,.drive-state,.drive-temp{display:flex;align-items:center;gap:7px}
+.drive-health{font-size:13px;gap:8px 18px;flex-wrap:wrap}
+.drive-state:before{content:"";display:block;border-radius:50%;width:7px;height:7px;background:currentColor}
+.drive-temp b{font-weight:600;font-size:16px}
+.io-group{min-width:0;align-self:center;container:io / inline-size}
+.disk .io-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--stat-gap);padding-bottom:5px}
+.disk .stat{min-width:0;gap:3px}
+.disk .stat .key:before{background:var(--dot)}
+.disk .stat b{font-size:21px}
+.disk .stat .value{line-height:26px;min-height:26px;height:auto;white-space:normal;overflow-wrap:anywhere}
+.disk .stat .unit{display:inline-block;white-space:nowrap}
+.disk .reading{display:block;min-width:0;overflow:hidden;height:56px;background:var(--cpu-bg);border-radius:0}
+.disk .reading svg{height:100%;margin:0;background:transparent}
+.disk .reading .empty{height:100%;display:grid;place-items:center;padding:0;font-size:12px}
+.identity{display:grid;grid-template-columns:auto minmax(0,max-content) auto auto minmax(160px,1fr);
+  gap:8px 32px;align-items:center;padding:9px 18px;border-block:1px solid var(--line)}
+.identity .cell{display:flex;align-items:baseline;gap:9px;position:relative}
+.identity .cell+.cell:before{content:"";position:absolute;left:-16px;width:1px;height:14px;top:50%;
+  transform:translateY(-50%);background:var(--line)}
+.identity small{margin:0;white-space:nowrap}
+.identity strong{font-size:13px;line-height:1.5;user-select:all;min-width:0;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.identity .serial strong{max-width:230px}
+.identity .path strong{font-weight:400}
+.metrics{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:11px 18px;padding:12px 18px 15px}
+.metrics .cell{line-height:1.35}
+.metrics .cell strong{display:block}
+.ok{color:var(--ok)}.idle,.unknown{color:var(--muted)}
+.detail p{margin:0;padding:10px 18px 0;overflow-wrap:anywhere;font-size:13px}
 footer{margin-top:28px;border-top:1px solid var(--line);padding-top:17px}
-@media(max-width:790px){main{padding:0 16px 25px}.disk summary{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 1fr 14px;gap:10px}
-.disk summary .cell:first-child{grid-column:1/3}.disk summary .cell:nth-child(2){grid-column:3/4}
-.disk summary:after{grid-row:1;grid-column:4}.row.sub{width:100%}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.tile{padding:12px}.tile b,.core .reading b{font-size:24px}
+@media(max-width:790px){main{padding:0 16px 25px}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.tile{padding:12px}.tile b,.core .reading b{font-size:24px}
 .core-freq{font-size:14px;margin-top:2px}
 :root{--chart-height:56px;--value-height:38px}
 .reading svg{margin-bottom:4px}}
@@ -171,8 +257,17 @@ footer{margin-top:28px;border-top:1px solid var(--line);padding-top:17px}
 @media(max-width:950px){
   #temps{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
+@media(min-width:880px) and (max-width:1099px){
+  .arc-legend .key{font-size:12px;gap:4px}
+  .arc-legend .value{gap:3px;font-size:10px}
+  .arc-legend b{font-size:15px}
+}
 @media(max-width:879px){
   .summary-grid{grid-template-columns:minmax(0,1fr)}
+  .arc-layout{grid-template-columns:minmax(0,1fr);row-gap:14px}
+  .arc-layout:before{display:none}
+  .arc-usage{border-top:1px solid var(--line);padding-top:10px;grid-template-rows:auto auto auto}
+  .arc-foot{flex-wrap:wrap}
   #coreBody{grid-row:2}
   .stat b{font-size:21px}
   .stat .value{font-size:12px}
@@ -191,9 +286,11 @@ footer{margin-top:28px;border-top:1px solid var(--line);padding-top:17px}
 }
 @media(max-width:540px){
   .summary-grid{--inset:9px}
-  .memory-legend b{font-size:17px}
-  .memory-legend .value{gap:4px}
-  .memory-bar{height:22px}
+  .memory-bar{height:19px}
+  .arc-legend{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .arc-legend .stat:nth-child(odd):before{display:none}
+  .arc-layout h3{font-size:13px}
+  .arc-layout small,.arc-foot,#arcBar .empty{font-size:11px}
   .overview h3,.tile .label{font-size:13px}
   .overview small,.summary-foot,.summary-foot small{font-size:11px}
   .stat b{font-size:clamp(15px,3.6vw,19px)}
@@ -213,8 +310,6 @@ footer{margin-top:28px;border-top:1px solid var(--line);padding-top:17px}
 }
 @media(max-width:420px){
   main{padding-inline:10px}
-  .memory-legend b{font-size:15px}
-  .memory-legend .value{gap:3px;font-size:10px}
   .summary-grid{--inset:8px;--stat-gap:6px}
   #resources{gap:6px;margin-top:8px}
   #resources .tile{padding:10px 6px}
@@ -224,14 +319,88 @@ footer{margin-top:28px;border-top:1px solid var(--line);padding-top:17px}
   #resources .tile b{font-size:clamp(14px,4.25vw,18px)}
   #resources .reading svg{margin:4px 0 0}
 }
+@media(max-width:405px){
+  #arcDetails{flex-wrap:wrap;gap:5px}
+}
 @media(max-width:355px){#temps{grid-template-columns:1fr}.stat b{font-size:14px}}
-@media(max-width:319px){#resources{grid-template-columns:minmax(0,1fr)}
+@media(max-width:319px){
+  #resources{grid-template-columns:minmax(0,1fr)}
   .stat-row{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:10px}
   .stat-row .stat:nth-child(odd):before{display:none}
-  .memory-legend .stat{flex-basis:50%}
-  .memory-legend .stat:nth-child(4):before{display:block}
-  .memory-legend .stat:nth-child(odd):before{display:none}
   .summary-foot{flex-wrap:wrap}}
+@media(max-width:1200px){
+  .disk summary{--id-min:200px;--disk-gap:22px;--io-min:284px;padding-inline:14px 36px}
+  .disk-id:after{right:-10px}.disk{--stat-gap:12px}
+  .disk .stat b{font-size:18px}.disk .stat .unit{font-size:11px;margin-left:3px}
+  .disk .disk-id strong{font-size:17px}.drive-health{column-gap:12px}
+  .disk summary:after{right:15px}
+  .identity{column-gap:22px;padding-inline:14px}
+  .identity .cell+.cell:before{left:-11px}
+}
+@container io (max-width:382px){
+  .disk .io-stats{--stat-gap:12px}
+  .disk .stat b{font-size:18px}
+  .disk .stat .unit{font-size:11px;margin-left:3px}
+}
+@container io (max-width:342px){
+  .disk .io-stats{--stat-gap:9px}
+  .disk .stat b{font-size:17px}
+  .disk .stat .unit{font-size:10px}
+}
+@container io (max-width:310px){
+  .disk .io-stats{--stat-gap:8px}
+  .disk .stat b{font-size:16px}
+  .disk .stat .unit{margin-left:2px}
+}
+@media(max-width:1040px){
+  .disk summary{grid-template-columns:repeat(2,minmax(0,1fr));padding:12px 14px 14px}
+  .disk-id{grid-column:1/-1;display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;
+    justify-content:flex-start;padding:0 24px 0 0;gap:4px 15px}
+  .disk-id strong{flex:1 1 0}
+  .disk-id:after{display:none}.drive-health{margin-left:auto;column-gap:18px}
+  .disk summary:after{top:24px}
+  .identity{grid-template-columns:repeat(4,minmax(0,auto));column-gap:16px}
+  .identity .cell+.cell:before{display:none}
+  .identity .path{grid-column:1/-1}
+  .metrics{padding-inline:14px;column-gap:12px}
+}
+@media(max-width:840px){
+  .disk .stat .key{font-size:12px;gap:5px}
+  .disk .stat b{font-size:17px}.disk .stat .unit{font-size:10px}
+  .metrics{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .identity{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:740px){
+  .disk summary{grid-template-columns:minmax(0,1fr);gap:13px;padding:12px}
+  .disk-id{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px}
+  .disk-id small{grid-area:1/1}.disk-id strong{grid-area:2/1}
+  .drive-health{grid-area:1/2/3/3;display:grid;gap:4px}
+  .disk .stat b{font-size:19px}.disk .stat .key{font-size:13px}
+  .disk .stat .unit{font-size:11px}
+  .disk .reading{height:50px}
+  .identity .cell{flex-wrap:wrap;gap:1px 6px}
+  .identity strong{white-space:normal;overflow-wrap:anywhere}
+  .identity .serial strong{max-width:100%}
+  .metrics,.identity{padding-inline:12px}
+}
+@media(max-width:480px){
+  .disk{--stat-gap:9px}
+  .disk .stat b{font-size:clamp(14px,4.15vw,18px)}
+  .disk .stat .unit{font-size:10px}
+  .disk .stat .key{font-size:12px;gap:4px}
+  .disk .disk-id strong{font-size:16px}
+  .metrics .cell small,.identity small,.disk .disk-id small,.drive-health{font-size:12px}
+  .metrics .cell strong,.drive-temp b{font-size:14px}
+  .metrics{gap:12px 7px}
+}
+@media(max-width:360px){
+  .metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .disk .stat .value .unit{display:block;line-height:13px;margin-left:0}
+  .disk .stat .key{white-space:normal;font-size:11px}
+  .disk .stat .key:before{flex-shrink:0;width:6px;height:6px}
+  .disk .stat .value{line-height:19px}
+  .disk .stat+.stat:before{height:40px}
+}
 </style>
 </head>
 <body>
@@ -241,10 +410,19 @@ footer{margin-top:28px;border-top:1px solid var(--line);padding-top:17px}
 <img class="logo" src="/favicon.svg" alt="" width="39" height="39">
 <div><h1>Minisforum MS-03 <span class="sub"> / </span> 硬件监控</h1><p class="sub" id="host">连接主机…</p></div>
 </div>
-<div class="row sub"><span id="live" role="status">正在连接</span><span id="stamp"></span><span>只读监视</span>
+<div class="header-tools sub">
+<span id="uptime" hidden>
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+       stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <circle cx="8" cy="8" r="7.2"/><path d="M8 4v4l3 1.75"/>
+  </svg>
+  <span>开机时长</span>
+  <span class="elapsed"><span><b id="upDays"></b>天</span><span><b id="upHours"></b>小时</span><span><b id="upMinutes"></b>分钟</span></span>
+</span>
+<div class="row"><span id="live" role="status">正在连接</span><span id="stamp"></span><span>只读监视</span>
 <select id="theme" aria-label="主题" title="自动模式按服务器本地时间 06:00 切换浅色，18:00 切换深色">
 <option value="auto">自动</option><option value="light">浅色</option><option value="dark">深色</option>
-</select></div>
+</select></div></div>
 </header>
 <p id="warning" role="alert"></p>
 <section>
@@ -262,13 +440,17 @@ footer{margin-top:28px;border-top:1px solid var(--line);padding-top:17px}
   </div>
   <div class="summary-panel">
     <div class="overview memory-overview">
-      <div class="row"><h3>内存占用</h3><small id="memoryMeta" title="系统预计可供程序使用的内存（MemAvailable），包含部分可回收的缓存"></small></div>
-      <div class="memory-bar" id="memoryPlot"></div>
-      <div class="memory-legend" id="memoryNumbers"></div>
+      <div class="row"><h3>内存占用</h3>
+        <small id="memoryPercent" title="占用率按已用除以总计计算"></small></div>
+      <div class="stat-row" id="memoryNumbers"></div>
+      <div class="reading" id="memoryPlot"></div>
     </div>
-    <div class="summary-foot" title="占用率按已用内存除以总量计算。已用内存为总量减去可用内存，灰色段仅表示空闲内存。">
-      <span id="memoryPercent"></span><small id="memoryTotal"></small>
+    <div id="arcPanel" hidden>
+      <button type="button" class="summary-foot" id="arcDetails" aria-expanded="false" aria-controls="arcBody">
+        <span id="arcTargets"></span><small class="expand">查看详情</small><small class="collapse">收起详情</small>
+      </button>
     </div>
+    <div class="summary-foot sub" id="memoryFoot">ZFS ARC 暂无数据</div>
   </div>
   <div class="core-body" id="coreBody" hidden>
     <div class="core-bar">
@@ -277,13 +459,27 @@ footer{margin-top:28px;border-top:1px solid var(--line);padding-top:17px}
     </div>
     <div class="grid" id="temps"></div>
   </div>
+  <div class="core-body" id="arcBody" hidden>
+    <div class="arc-layout">
+      <div>
+        <h3>ZFS ARC 详情</h3>
+        <div class="arc-legend" id="arcParts"></div>
+      </div>
+      <div class="arc-usage">
+        <div class="row"><h3>ARC 占用</h3><small id="arcRatio"></small></div>
+        <div class="memory-bar" id="arcBar"></div>
+        <div class="arc-legend" id="arcLimits"></div>
+      </div>
+    </div>
+    <div class="arc-foot sub"><p id="arcAccounting"></p><span id="arcHeadroom"></span></div>
+  </div>
 </div>
 <div class="grid" id="resources"></div>
 <div class="grid" id="otherTemps"></div>
 </section>
-<section><div class="row"><h2>硬盘健康</h2><small id="smartTime">SMART · 等待采集</small></div>
+<section><div class="row"><h2>硬盘信息</h2><small id="smartTime">SMART · 等待采集</small></div>
 <p id="diskNote"></p><div id="drives"></div></section>
-<footer><span>MS-03 / PTWSA · IT5571 只读采集</span><span>系统资源、风扇与温度每 5 秒更新 · SMART 每 5 分钟更新</span></footer>
+<footer><span>MS-03 / PTWSA · IT5571 只读采集</span><span>系统资源、风扇、温度与磁盘 I/O 每 5 秒更新 · SMART 每 5 分钟更新</span></footer>
 </main>
 <div id="trendHover" hidden aria-hidden="true"><span id="trendDot"></span><span id="frequencyDot" hidden></span><span id="packageDot" hidden></span><span id="fanDot" hidden></span><span id="trendTip"></span></div>
 <script>
@@ -317,8 +513,7 @@ function temperatureColor(s,slot){
 const trendData=new WeakMap();
 // History is in display units here, including GHz after conversion from MHz.
 const axisMax={'%':100,'GHz':4.7,'RPM':8000,'°C':100};
-function seriesGeometry(history,unit){
-  const fixedMax=axisMax[unit];
+function seriesGeometry(history,unit,fixedMax=axisMax[unit]){
   // Close each continuous run separately so missing samples stay empty.
   const runs=[],heights=[];
   let run=null;
@@ -397,14 +592,18 @@ function plotSeries(parent,items,overview=false){
   svg.setAttribute('aria-label',legends.join('，'));
   // The legend and the hover text follow the reading order. Paint independently
   // so a frequency area always sits behind the corresponding temperature.
-  const series=items.map(s=>({...s,...seriesGeometry(s.history,s.unit)}));
-  const layers=[...series].sort((a,b)=>a.z-b.z).map(({key,color,runs})=>({
-    key,color,area:runs.map(r=>r.d+'V42H'+r.start+'Z').join(''),runs
+  const series=items.map(s=>({...s,...seriesGeometry(s.history,s.unit,s.max)}));
+  const layers=[...series].sort((a,b)=>a.z-b.z).map(({key,color,runs,opacity})=>({
+    key,color,opacity,area:runs.map(r=>r.d+'V42H'+r.start+'Z').join(''),runs
   }));
   if(overview){
     paintOverview(svg,layers);
   }else{
-    for(const {color,area,runs} of layers){
+    for(const {color,area,runs,opacity} of layers){
+      if(opacity){
+        if(area)svgChild(svg,'path',{d:area,fill:color,opacity});
+        continue;
+      }
       const layer=svgChild(svg,'g',{opacity:'var(--sensor-alpha)'});
       if(!area)continue;
       svgChild(layer,'path',{d:area,fill:color});
@@ -460,7 +659,7 @@ function showTrend(svg,x,y){
   }
   const text=series.map(s=>{
     const prefix=series.length>1?s.label+' ':'';
-    return prefix+pointReading(s.history[i],s.unit);
+    return prefix+(s.readings?s.readings[i]:pointReading(s.history[i],s.unit));
   })
     .join(series.length>2?'\n':' · ');
   if(tip.textContent!==text)tip.textContent=text;
@@ -485,13 +684,16 @@ function watchTrends(){
   document.addEventListener('pointerleave',hideTrend);
   document.addEventListener('pointercancel',hideTrend);
   document.addEventListener('keydown',e=>{if(e.key==='Escape')hideTrend()});
-  const button=by('coreDetails'),body=by('coreBody');
-  button.addEventListener('click',()=>{
-    hideTrend();
-    body.hidden=!body.hidden;
-    button.setAttribute('aria-expanded',String(!body.hidden));
-  });
+  for(const group of ['core','arc']){
+    const button=by(group+'Details'),body=by(group+'Body');
+    button.addEventListener('click',()=>{
+      hideTrend();
+      body.hidden=!body.hidden;
+      button.setAttribute('aria-expanded',String(!body.hidden));
+    });
+  }
   window.addEventListener('blur',hideTrend);
+  window.addEventListener('resize',fitDiskNames);
   window.addEventListener('resize',restoreTrend);
   window.addEventListener('scroll',restoreTrend,{passive:true});
 }
@@ -510,75 +712,191 @@ function resourceMetrics({cpu={},frequency={}}={}){
       history:(frequency.trend||[]).map(v=>Number.isFinite(v)?v/1000:null)}
   };
 }
-// The legend follows the left-to-right order of the segments.
-const memoryBands=[
-  ['regular','常规','程序和内核等占用，已扣除其他单列的分项'],
-  ['shared','共享','共享内存及 tmpfs，已从缓存中扣除'],
-  ['buffers','缓冲','块设备缓冲'],
-  ['cache','缓存','文件缓存及可回收的内核缓存，不含共享内存']
-];
-const arcBands=[...memoryBands,['arc','ZFS ARC','ZFS 在内存中的 ARC 当前大小，不含 L2ARC']];
-function capacity(bytes){
+function capacity(bytes,precise=false){
   if(!Number.isSafeInteger(bytes)||bytes<0)return {value:null,unit:''};
   if(bytes===0)return {value:'0',unit:'B'};
   for(const [power,unit] of [[30,'GiB'],[20,'MiB'],[10,'KiB'],[0,'B']]){
     if(bytes>=2**power){
       const n=bytes/2**power;
-      return {value:n.toFixed(power===30 && n<100?2:n<10?1:0),unit};
+      if(precise&&power===30)return {value:String(Number(n.toFixed(3))),unit};
+      if(precise&&power===20)return {value:String(Number(n.toFixed(2))),unit};
+      return {value:n.toFixed(power>=20?2:n<10?1:0),unit};
     }
   }
 }
-function memorySample(sample){
-  if(!sample)return null;
-  const bands=sample.arc_bytes==null?memoryBands:arcBands;
-  const values=bands.map(([key])=>sample[key+'_bytes']);
-  const all=values.concat(sample.free_bytes);
-  if(!all.every(n=>Number.isSafeInteger(n)&&n>=0))return null;
-  const total=all.reduce((sum,n)=>sum+n,0);
-  return Number.isSafeInteger(total)&&total>0?{total,values,bands}:null;
-}
-// A bar represents one snapshot. Its last segment is MemFree, not MemAvailable.
-function memoryBar(parent,items){
+// The expanded ARC detail keeps its own scale, from zero to c_max.
+function stackedBar(parent,items,label){
   const svg=svgChild(parent,'svg',{viewBox:'0 0 100 1',preserveAspectRatio:'none',role:'img',
-    'aria-label':'当前内存分布，'+items.map(item=>item.description).join('，')});
+    'aria-label':label+'，'+items.map(item=>item.description).join('，')});
   let x=0;
   for(const item of items){
     if(!item.bytes)continue;
-    const rect=svgChild(svg,'rect',{x,y:0,width:item.share,height:1,fill:'var(--mem-'+item.key+')'});
+    const fill=item.dot;
+    const rect=svgChild(svg,'rect',{x,y:0,width:item.share,height:1,fill});
     svgChild(rect,'title').textContent=item.description;
     x+=item.share;
   }
 }
-function memoryPanel(memory={}){
-  const sample=memorySample(memory.breakdown);
-  // Keep the ARC slot through temporary read errors without reusing a stale value.
-  const hasArc=sample?.bands===arcBands||
-    (memory.breakdown_trend||[]).some(row=>Number.isSafeInteger(row?.arc_bytes)&&row.arc_bytes>=0);
-  const bands=[...(hasArc?arcBands:memoryBands),['free','空闲','当前未被使用的物理内存（MemFree）']];
-  const plot=by('memoryPlot');
-  const gib=bytes=>(bytes/2**30).toFixed(2)+' GiB';
-  by('memoryMeta').textContent=Number.isFinite(memory.available_bytes)?'可用 '+gib(memory.available_bytes):'';
-  by('memoryPercent').textContent='占用率 '+(Number.isFinite(memory.percent)?memory.percent.toFixed(1)+'%':'—');
-  by('memoryTotal').textContent=Number.isFinite(memory.used_bytes)&&memory.total_bytes?
-    '已用 '+(memory.used_bytes/2**30).toFixed(2)+' / '+gib(memory.total_bytes):'暂无数据';
-  const items=bands.map(([key,label,hint])=>{
-    const bytes=sample?memory.breakdown[key+'_bytes']:null;
-    const {value,unit}=capacity(bytes);
-    const share=value==null?null:100*bytes/sample.total;
-    const description=label+' '+(value==null?'无数据':value+' '+unit+' · '+share.toFixed(1)+'%');
-    return {key,label,value,unit,share,bytes,description,detail:description+'\n'+hint};
-  });
-  summaryNumbers(by('memoryNumbers'),items);
-  plot.replaceChildren();
-  plot.className='memory-bar';
-  if(sample)return memoryBar(plot,items);
-  // During an upgrade a pre-breakdown collector can still supply usage history.
-  if(!('breakdown' in memory) && trend(plot,memory.trend||[],ink.violet,'%')){
-    plot.className='reading';
-    by('memoryMeta').textContent='分项暂不可用 · 仅显示占用率';
+const validBytes=n=>Number.isSafeInteger(n)&&n>=0;
+const memoryFields=[
+  ['total','总计','主机内存总量（MemTotal），对应整张图的高度'],
+  ['used','已用','总计减去可用，包含图中蓝色的 ZFS ARC'],
+  ['arc','ZFS ARC','当前 ARC 大小（arcstats.size），已计入已用内存'],
+  ['available','可用','系统预计可供程序使用的内存（MemAvailable），包含部分可回收的缓存']
+];
+function memoryPoint(total,available,arc){
+  if(!validBytes(total)||!total)total=null;
+  if(total===null||!validBytes(available)||available>total)available=null;
+  const used=available===null?null:total-available;
+  const bytes={total,used,arc:validBytes(arc)?arc:null,available};
+  const display={};
+  for(const [key] of memoryFields)display[key]=capacity(bytes[key]);
+  // With the same units, assign the rounding remainder to the nearest pair
+  // whose displayed sum equals the displayed total. Keep all bytes intact.
+  const unit=display.total.unit;
+  if((unit==='GiB'||unit==='MiB')&&display.used.unit===unit&&display.available.unit===unit){
+    const scale=100/(unit==='GiB'?2**30:2**20);
+    const u=used*scale,a=available*scale;
+    const remainder=Math.round(total*scale)-Math.round(u)-Math.round(a);
+    if(remainder){
+      const key=Math.abs(u-Math.round(u))>=Math.abs(a-Math.round(a))?'used':'available';
+      display[key].value=((Math.round(bytes[key]*scale)+remainder)/100).toFixed(2);
+    }
+  }
+  return {bytes,display};
+}
+function memoryArea(plot,memory,arc){
+  const totals=memory.total_trend_bytes||[],available=memory.available_trend_bytes||[];
+  const sizes=arc?.trend||[];
+  // All series end on the same sample. A newly detected ARC must not move
+  // the rest of the timeline or fill older samples with its latest reading.
+  const points=totals.map((t,i)=>memoryPoint(t,available[available.length-totals.length+i],
+                                             sizes[sizes.length-totals.length+i]));
+  const valid=points.filter(p=>p.bytes.used!==null);
+  if(valid.length<2){
+    add(plot,'span','empty',valid.length?'等待下一次采样':'暂无内存趋势数据');
     return;
   }
-  add(plot,'span','empty','暂无内存分项数据');
+  const used=seriesGeometry(points.map(({bytes:b})=>b.used===null?null:100*b.used/b.total),'%');
+  const cache=seriesGeometry(points.map(({bytes:b})=>
+    b.used!==null&&b.arc!==null&&b.arc<=b.used?100*b.arc/b.total:null),'%');
+  const svg=svgChild(plot,'svg',{viewBox:'0 0 140 42',preserveAspectRatio:'none',role:'img',
+    'aria-label':'内存趋势。已用和可用合计为总计，蓝色 ZFS ARC 包含在已用中。'});
+  const close=(series,edge)=>series.runs.map(r=>r.d+'V'+edge+'H'+r.start+'Z').join('');
+  const area=(key,d)=>{
+    if(d)svgChild(svg,'path',{d,fill:'var(--mem-'+key+')',opacity:'var(--mem-'+key+'-alpha)',
+                              'fill-rule':'evenodd'});
+  };
+  // A single shared edge separates used and available. Cut the ARC shape
+  // out of used before painting it, so each pixel belongs to only one band.
+  const subset=close(cache,42);
+  area('available',close(used,0));
+  area('used',close(used,42)+subset);
+  area('arc',subset);
+  // The two adjoining regions share a hover marker on their boundary.
+  const heights={total:used.heights.map(()=>0),used:used.heights,arc:cache.heights,available:[]};
+  trendData.set(svg,memoryFields.map(([key,label])=>({
+    key,label,color:'var(--mem-'+key+')',heights:heights[key],
+    history:points.map(p=>p.bytes[key]),readings:points.map(p=>{
+      const {value,unit}=p.display[key];
+      return value===null?'无数据':value+' '+unit;
+    })
+  })));
+}
+function memoryPanel(memory={},arc){
+  const {bytes,display}=memoryPoint(memory.total_bytes,memory.available_bytes,arc?.counters_bytes?.size);
+  arcPanel(arc,memory.details||{},bytes.total);
+  const measured=bytes.used!==null&&bytes.arc!==null;
+  if(measured&&bytes.arc>bytes.used){
+    by('arcTargets').textContent='ZFS ARC 大于已用，本次不叠加';
+  }
+  by('memoryPercent').textContent='占用率 '+(bytes.used===null?'—':(100*bytes.used/bytes.total).toFixed(2)+'%');
+  const items=memoryFields.map(([key,label,hint])=>{
+    const n=bytes[key];
+    const detail=label+' '+(n===null?'无数据':number(n,' B'))+'\n'+hint;
+    return {key,label,...display[key],detail};
+  });
+  summaryNumbers(by('memoryNumbers'),items);
+  const plot=by('memoryPlot');
+  plot.replaceChildren();
+  memoryArea(plot,memory,arc);
+}
+// Supplementary ARC readings are not additional memory segments.
+const arcFields=[
+  ['data_size','数据缓存','mem-arc'],['metadata_size','元数据缓存','mem-used'],
+  ['hdr_size','ARC 头部','mem-buffer_cache'],['l2_hdr_size','L2ARC 头部','arc-l2'],
+  ['dbuf_size','Dbuf','mem-available'],['dnode_size','Dnode','arc-dnode'],
+  ['bonus_size','Bonus 缓冲','arc-bonus'],['abd_chunk_waste_size','ABD 对齐损耗','arc-waste']
+];
+const arcLimits=[['size','当前'],['c_min','下限'],['c','目标'],['c_max','上限']];
+function arcChart(stats){
+  const {size,c_max:max}=stats;
+  const hasMax=validBytes(max)&&max>0;
+  const remaining=hasMax&&validBytes(size)?max-size:null;
+  function item([key,label,token],bytes=stats[key]){
+    const {value,unit}=capacity(bytes);
+    const displayed=unit==='GiB'?(bytes/2**30).toFixed(3):value;
+    const share=validBytes(bytes)&&hasMax?100*bytes/max:null;
+    const ratio=share===null?'':share>0&&share<0.01?'<0.01%':share.toFixed(2)+'%';
+    const description=label+' '+(value==null?'—':displayed+' '+unit)+(ratio?' · 占上限 '+ratio:'');
+    return {key,label,bytes,share,value:displayed,unit,dot:token?'var(--'+token+')':null,
+      description,detail:key+' · '+(validBytes(bytes)?number(bytes,' B'):'—')+(ratio?' · 占上限 '+ratio:'')};
+  }
+  const parts=arcFields.map(field=>item(field));
+  summaryNumbers(by('arcParts'),parts);
+  summaryNumbers(by('arcLimits'),arcLimits.map(field=>item(field)));
+  const plot=by('arcBar'),ratio=by('arcRatio'),room=by('arcHeadroom');
+  plot.replaceChildren();
+  ratio.textContent='占上限 '+(remaining===null?'—':(100*size/max).toFixed(2)+'%');
+  const excess=remaining!==null&&remaining<0;
+  const margin=item(['headroom',excess?'超出上限':'距上限','mem-free'],
+    remaining===null?null:Math.abs(remaining));
+  room.textContent=margin.label+' '+(remaining===null?'—':margin.value+' '+margin.unit);
+  room.title=remaining===null?'':margin.label+' '+number(margin.bytes,' B');
+  room.className=excess?'warn':remaining===null?'':'available';
+  // Never stretch partial counters to fill the bar, or include the ARC target as usage.
+  if(!hasMax)return add(plot,'span','empty','ARC 上限暂不可用');
+  if(!validBytes(size))return add(plot,'span','empty','当前 ARC 暂不可用');
+  if(excess)return add(plot,'span','empty warn','当前 ARC 超过上限');
+  if(!parts.every(p=>validBytes(p.bytes)))return add(plot,'span','empty','ARC 分项暂不完整');
+  const delta=size-parts.reduce((sum,p)=>sum+p.bytes,0);
+  if(delta!==0){
+    const note=add(plot,'span','empty warn','分项与当前值不符，等待下次采样');
+    note.title='当前 ARC − 分项合计 '+number(delta,' B');
+    return;
+  }
+  stackedBar(plot,[...parts,margin],'ARC 占用，整条为上限 '+number(max,' B'));
+}
+function arcPanel(arc,details,total){
+  const panel=by('arcPanel'),body=by('arcBody');
+  panel.hidden=!arc;
+  if(!arc){
+    body.hidden=true;
+    by('arcDetails').setAttribute('aria-expanded','false');
+    return;
+  }
+  const stats=arc.counters_bytes||{};
+  const fmt=n=>{
+    if(!validBytes(n))return '—';
+    const {value,unit}=capacity(n,true);
+    return value+' '+unit;
+  };
+  const raw=n=>validBytes(n)?number(n,' B'):'—';
+  const {size}=stats;
+  const target=by('arcTargets');
+  target.textContent=validBytes(size)&&validBytes(total)&&total>0&&size<=total?
+    'ZFS ARC · 占总内存 '+(size/total*100).toFixed(2)+'%':'ZFS ARC · 占比暂不可用';
+  target.title='当前 ARC '+raw(size)+' · 总内存 '+raw(total);
+  arcChart(stats);
+  const abd=details.abd_bytes,waste=stats.abd_chunk_waste_size;
+  const padding=validBytes(abd)&&abd>0&&validBytes(waste)&&waste<=abd?
+    ' ABD 对齐损耗占分散式分配页的 '+(100*waste/abd).toFixed(3)+'%，已计入 ABD。':'';
+  const reference=[['slab_reclaimable','可回收 Slab'],['slab_unreclaimable','不可回收 Slab'],
+    ['page_tables','页表'],['abd','ZFS ABD'],['vmalloc','内核动态分配']]
+    .filter(([key])=>validBytes(details[key+'_bytes']))
+    .map(([key,label])=>label+' '+fmt(details[key+'_bytes']));
+  by('arcAccounting').textContent=(reference.length?
+    reference.join(' · ')+'（仅供对照，不再累加）':'')+padding;
 }
 function temperatureSlots(nodes){
   const rest=nodes.slice();
@@ -625,7 +943,8 @@ function sensorMetrics(data){
   };
 }
 function reading(parent,item){
-  add(parent,'b',item.error?'warn':item.value==null?'unknown':'',item.value??'—');
+  add(parent,'b',item.error?'warn':item.value!=null?'':item.placeholder?'pending':'unknown',
+      item.value??item.placeholder??'—');
   if(item.value!=null)add(parent,'span','unit',item.unit);
   else if(item.error)parent.title=item.error;
   if(item.frequency){
@@ -649,9 +968,11 @@ function summaryNumbers(numbers,items){
   numbers.replaceChildren();
   for(const item of items){
     const stat=add(numbers,'div','stat '+item.key);
+    if(item.dot)stat.style.setProperty('--dot',item.dot);
     add(stat,'span','key',item.label);
     reading(add(stat,'div','value'),item);
     stat.title=item.error||item.detail;
+    if(item.held)markHeld(stat,item.held);
   }
 }
 function dashboard(resources={},sensors=[]){
@@ -664,7 +985,7 @@ function dashboard(resources={},sensors=[]){
   plot.replaceChildren();
   if(!plotSeries(plot,alignedSeries(items),true))
     add(plot,'span','empty',items.some(s=>s.history.some(Number.isFinite))?'等待下一次采样':'暂无趋势数据');
-  memoryPanel(resources.memory);
+  memoryPanel(resources.memory,resources.arc);
   // Keep the disclosure button and shared full-width grid mounted across refreshes.
   by('frequencyRange').textContent='逻辑 CPU · '+r.frequency.detail;
   by('coreLegend').hidden=!s.cores.some(item=>item.frequency);
@@ -678,32 +999,186 @@ function dashboard(resources={},sensors=[]){
   for(const item of s.others)metricCard(extra,item);
 }
 const states={ok:'正常',warn:'注意',crit:'故障',idle:'休眠',unknown:'未知',error:'读取失败'};
-const fields={cycles:['通电次数',' 次'],reallocated:['重映射扇区 · 05',''],pending:['待处理扇区 · C5',''],uncorrectable:['离线不可校正 · C6',''],crc:['接口 CRC 错误 · C7',''],reported:['已报告不可校正 · BB',''],critical_warning:['严重警告位',''],spare:['可用备用空间','%'],spare_threshold:['备用空间阈值','%'],used:['已用寿命','%'],media_errors:['介质错误',''],error_entries:['错误日志条目',''],unsafe:['异常断电',' 次'],read_tb:['累计读取',' TB'],written_tb:['累计写入',' TB'],grown:['新增缺陷块',''],read_errors:['不可校正读取错误',''],write_errors:['不可校正写入错误',''],wear:['已用寿命','%']};
-function cell(p,label,v,cls=''){const c=add(p,'div','cell');add(c,'small','',label);add(c,'strong',cls,v)}
+const fields={
+  hours:['通电时间',' h'],cycles:['通电次数',' 次'],used:['已用寿命','%'],spare:['可用备用空间','%'],
+  spare_threshold:['备用空间阈值','%'],unsafe:['异常断电',' 次'],read_tb:['累计读取',' TB'],
+  written_tb:['累计写入',' TB'],media_errors:['介质错误',''],error_entries:['错误日志条目',''],
+  critical_warning:['严重警告位',''],hot_minutes:['高温累计时间',' min'],
+  reallocated:['重映射扇区 · 05',''],pending:['待处理扇区 · C5',''],uncorrectable:['离线不可校正 · C6',''],
+  crc:['接口 CRC 错误 · C7',''],reported:['已报告不可校正 · BB',''],grown:['新增缺陷块',''],
+  read_errors:['不可校正读取错误',''],write_errors:['不可校正写入错误',''],wear:['已用寿命','%']
+};
+const nvmeFields=['hours','cycles','used','spare','spare_threshold','unsafe',
+                  'read_tb','written_tb','media_errors','error_entries','critical_warning','hot_minutes'];
+const ioGroups=[
+  [['read_mbps','读取速度','MB/s','cpu-usage','rd',1,1],
+   ['write_mbps','写入速度','MB/s','cpu-frequency','wr',2,1],
+   ['busy_pct','I/O 负载','%','cpu-fan','load',0,1]],
+  [['read_ms','读取延迟','ms','cpu-temperature','rl',2,2],
+   ['write_ms','写入延迟','ms','pink','wl',1,2],
+   ['iops','实时 IOPS','次/s','iops','io',0,0]]
+];
+const ioFormats=[0,1,2].map(n=>new Intl.NumberFormat('zh-CN',
+  {minimumFractionDigits:n,maximumFractionDigits:n}));
+function ioReading(value,places){
+  if(!Number.isFinite(value))return null;
+  if(value>0&&value<10**(-places))return '<'+(10**(-places)).toFixed(places);
+  return ioFormats[places].format(value);
+}
+function ioItems(group,io={},previous={}){
+  // Share the speed scale between read/write and the latency scale between
+  // read/write. Load and IOPS have independent scales, even in the same SVG.
+  const limits={'MB/s':500,'%':100,ms:1,'次/s':25000};
+  const items=group.map(([key,label,unit,color,alpha,z,places])=>{
+    const history=io.trend?.[key]??[];
+    const dot='var(--'+color+')';
+    for(const v of history){
+      if(unit!=='%'&&Number.isFinite(v)){
+        while(v>limits[unit])limits[unit]*=2;
+      }
+    }
+    const held=Number.isFinite(io[key])?null:previous[key];
+    const placeholder=unit==='ms'&&Number.isFinite(io.iops)?
+      (key==='read_ms'?'等待读取':'等待写入'):'待采样';
+    return {key,label,unit,z,history,places,dot,color:dot,opacity:'var(--'+alpha+'-alpha)',
+            held,placeholder,value:ioReading(held?.value??io[key],places)};
+  });
+  for(const item of items){
+    item.max=limits[item.unit];
+    item.detail=item.label+' · 量程 0–'+number(item.max)+' '+item.unit;
+    if(item.key==='iops')item.detail+=' · 每秒完成的读取和写入请求数';
+    if(item.unit==='ms')item.detail+=' · 本周期无对应请求时保留上次有效延迟';
+    if(item.key==='busy_pct')item.detail+=' · 设备忙碌时间占比';
+  }
+  return items;
+}
+function ioGroup(summary){
+  const group=add(summary,'div','io-group');
+  return {numbers:add(group,'div','io-stats'),plot:add(group,'div','reading')};
+}
+function drawIO(views,io,previous){
+  views.forEach(({numbers,plot},i)=>{
+    const items=ioItems(ioGroups[i],io,previous);
+    summaryNumbers(numbers,items);
+    plot.replaceChildren();
+    // Match tooltip indices to the plotted series after trimming the first
+    // baseline sample and padding any late arrivals.
+    const series=alignedSeries(items);
+    for(const s of series){
+      s.readings=s.history.map(v=>Number.isFinite(v)?
+        ioReading(v,s.places)+(s.unit==='%'?'':' ')+s.unit:'无数据');
+    }
+    if(!plotSeries(plot,series)){
+      const starting=items.some(s=>s.history.length<2||s.history.some(Number.isFinite));
+      add(plot,'span','empty',starting?'等待下一次采样':'暂无 I/O 数据');
+    }
+  });
+}
+function cell(p,label,value,cls=''){
+  const c=add(p,'div','cell '+cls);
+  add(c,'small','',label);
+  add(c,'strong','',value);
+  return c;
+}
+function fitDiskNames(){
+  const drives=by('drives'),names=drives.querySelectorAll('.disk-id strong');
+  // Start at the normal font size, giving both plots back their full width.
+  drives.style.setProperty('--model-width','0px');
+  for(const name of names)name.style.fontSize='';
+  let widest=0;
+  for(const name of names){
+    if(name.scrollWidth>name.clientWidth)widest=Math.max(widest,name.scrollWidth+2);
+  }
+  // CSS gives all model cells this width until the plots hit their minimum.
+  if(!widest)return;
+  drives.style.setProperty('--model-width',widest+'px');
+  for(const name of names){
+    const width=name.clientWidth,full=name.scrollWidth;
+    if(width&&full>width){
+      const size=parseFloat(getComputedStyle(name).fontSize);
+      name.style.fontSize=Math.max(13,Math.floor(size*(width-1)/full*10)/10)+'px';
+    }
+  }
+}
+function markHeld(node,sample){
+  if(!sample)return;
+  node.className+=' held';
+  const when=new Date(sample.at*1000).toLocaleString('zh-CN',{hour12:false});
+  node.title=(node.title?node.title+' · ':'')+'上次有效读数 '+when;
+}
+function diskCard(container,d,open){
+  const panel=add(container,'details','disk');
+  panel.dataset.device=d.device;
+  panel.open=open;
+  const top=add(panel,'summary');
+  const {fields:held={},metrics:prior={}}=d.last_good||{};
+  const field=k=>held[k]?.value??d[k];
+  const missing=d.state==='error'||d.state==='idle'?'未读取':'未提供';
+  const id=cell(top,d.device+' · '+d.kind,field('model')||'未知型号','disk-id');
+  id.title=field('model')||d.device;
+  markHeld(id,held.model);
+  const health=add(id,'div','drive-health');
+  add(health,'span','drive-state '+d.state,'SMART '+(states[d.state]||'未知'));
+  const temp=add(health,'span','drive-temp');
+  add(temp,'small','','温度');
+  add(temp,'b',field('temp')==null?'unreported':'',field('temp')==null?missing:number(field('temp'),' °C'));
+  markHeld(temp,held.temp);
+  const views=ioGroups.map(()=>ioGroup(top));
+  const detail=add(panel,'div','detail');
+  const identity=add(detail,'div','identity');
+  const nvme=d.kind==='NVMe';
+  const size=field('capacity');
+  const cap=size==null?null:size>=1e12?number(+(size/1e12).toFixed(2),' TB'):
+                                         number(+(size/1e9).toFixed(1),' GB');
+  function info(key,label,value,cls='',hint=''){
+    const node=cell(identity,label,value||missing,cls);
+    if(!value)node.children[1].className='unreported';
+    node.title=hint||value||'';
+    markHeld(node,held[key]);
+  }
+  info('capacity','容量',cap);
+  info('serial','序列号',field('serial'),'serial');
+  info('pci_bdf',nvme?'总线地址':'控制器总线地址',field('pci_bdf'),'','PCI BDF');
+  info('pcie_link','PCIe 链路',nvme?field('pcie_link'):'不适用','','当前协商的 PCIe 代际和通道宽度');
+  info('pcie_path','PCIe 路径',field('pcie_path'),'path');
+  if(d.notes?.length)add(detail,'p',d.state==='crit'?'crit':'warn',d.notes.join(' · '));
+  const grid=add(detail,'div','metrics');
+  const metrics={...d.metrics,hours:d.hours};
+  const keys=nvme?nvmeFields:['hours',...Object.keys({...d.metrics,...prior})];
+  for(const key of keys){
+    const spec=fields[key];
+    if(!spec)continue;
+    const sample=key==='hours'?held.hours:prior[key];
+    const value=metrics[key]??sample?.value;
+    const node=cell(grid,spec[0],value==null?missing:number(value,spec[1]));
+    if(value==null)node.children[1].className='unreported';
+    if(key==='hot_minutes')
+      node.title='SMART 综合温度处于警告区间和临界区间的累计分钟数';
+    markHeld(node,sample);
+  }
+  return views;
+}
+const diskPlots=new Map();
 let lastSmart=-1;
 function disks(data){
   const stale=data.smart_at&&Date.now()/1000-data.smart_at>660;
-  by('smartTime').textContent=data.smart_at?'SMART · '+clock(data.smart_at)+' · 点击查看详情':'SMART · 等待首次采集';
-  by('diskNote').textContent=[data.smart_error,stale?'硬盘采集已超时，显示上次结果。':''].filter(Boolean).join(' ');
-  if(lastSmart===data.smart_at)return;lastSmart=data.smart_at;
-  const container=by('drives'),opened=new Set([...container.querySelectorAll('details[open]')].map(e=>e.dataset.device));
-  container.replaceChildren();
-  if(!data.disks.length&&data.smart_at)add(container,'p','empty','未发现本机直连的物理磁盘。');
-  for(const d of data.disks){
-    const panel=add(container,'details','disk');panel.dataset.device=d.device;panel.open=opened.has(d.device);
-    const top=add(panel,'summary');cell(top,d.device+' · '+d.kind,d.model||'未知型号');
-    cell(top,'SMART',states[d.state]||'未知',d.state==='error'?'crit':d.state);
-    cell(top,'温度',number(d.temp,' °C'));cell(top,'容量',d.capacity==null?'—':d.capacity>=1e12?number(+(d.capacity/1e12).toFixed(2),' TB'):number(+(d.capacity/1e9).toFixed(1),' GB'));
-    cell(top,'通电时间',number(d.hours,' h'));
-    const detail=add(panel,'div','detail');if(d.notes.length)add(detail,'p',d.state==='crit'?'crit':'warn',d.notes.join(' · '));
-    const identity=add(detail,'div','identity');
-    cell(identity,'序列号',d.serial||'—');
-    cell(identity,d.kind==='NVMe'?'总线地址 (BDF)':'控制器总线地址 (BDF)',d.pci_bdf||'—');
-    cell(identity,'PCIe 路径 (sysfs)',d.pcie_path||'—');
-    const m=add(detail,'div','metrics');
-    for(const [key,v] of Object.entries(d.metrics)){const spec=fields[key];if(spec)cell(m,spec[0],number(v,spec[1]))}
-    if(!m.childElementCount)add(detail,'small','','未取得详细属性。');
+  by('smartTime').textContent='I/O · 近 10 分钟　SMART · '+
+    (data.smart_at?clock(data.smart_at)+'　点击查看详情':'等待采集');
+  by('diskNote').textContent=[data.smart_error,stale?'硬盘采集已超时，显示上次结果。':''].filter(Boolean).join(' · ');
+  const rows=data.disks||[];
+  if(lastSmart!==data.smart_at||diskPlots.size!==rows.length||rows.some(d=>!diskPlots.has(d.device))){
+    const container=by('drives');
+    const opened=new Set([...container.querySelectorAll('details[open]')].map(e=>e.dataset.device));
+    container.replaceChildren();
+    diskPlots.clear();
+    if(!rows.length&&data.smart_at)add(container,'p','empty','未发现本机直连的物理磁盘。');
+    for(const d of rows)diskPlots.set(d.device,diskCard(container,d,opened.has(d.device)));
+    fitDiskNames();
+    lastSmart=data.smart_at;
   }
+  // Refresh both charts every five seconds without disturbing open panels
+  // or text selection between SMART scans.
+  for(const d of rows)drawIO(diskPlots.get(d.device),d.io,d.last_good?.io);
 }
 // Only the server supplies wall time. Use elapsed time between status replies.
 const hourMs=3600000;
@@ -745,6 +1220,16 @@ function watchTheme(){
   window.addEventListener('pageshow',applyTheme);
   syncTheme(document.documentElement.dataset.localMs);
 }
+function showUptime(seconds,bootLocal){
+  const node=by('uptime');
+  node.hidden=!Number.isSafeInteger(seconds)||seconds<0;
+  node.title=!node.hidden&&bootLocal?'开机时间 '+bootLocal+'（服务器本地时间）':'';
+  if(node.hidden)return;
+  const minutes=Math.floor(seconds/60);
+  by('upDays').textContent=String(Math.floor(minutes/1440));
+  by('upHours').textContent=String(Math.floor(minutes/60)%24);
+  by('upMinutes').textContent=String(minutes%60);
+}
 async function refresh(){
   try{
     const r=await fetch('/api/status',{cache:'no-store',signal:AbortSignal.timeout(4500)});
@@ -754,6 +1239,7 @@ async function refresh(){
     if(!stale&&d.host)document.title=d.host+' · 硬件监控';
     const cpuModel=(d.cpu_model??'').replace(/\((?:R|TM)\)/gi,' ').replace(/\s+/g,' ').trim();
     by('host').textContent=[d.host,d.product,cpuModel].filter(Boolean).join('  /  ');
+    showUptime(d.uptime_seconds,d.boot_time_local);
     by('live').textContent=stale?'数据已过期':'监视中';by('live').className=stale?'bad':'';
     by('stamp').textContent=clock(d.time);
     by('warning').textContent=stale?'采集服务未及时更新，以下是上次数据。':d.warning;

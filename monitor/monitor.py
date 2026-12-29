@@ -19,6 +19,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import diskio
 import smart
 
 SYS = Path("/sys")
@@ -73,9 +74,24 @@ def cpu_model(proc):
     return ""
 
 
-def cpu_sample(proc):
+def host_uptime(proc, stat, stamp):
+    """Report elapsed host time and the boot date in the server's time zone."""
+    # The second /proc/uptime column is aggregate CPU idle time.
+    value = re.match(r"^([0-9]{1,12})(?:\.[0-9]+)?(?:\s|$)", smart.read(proc / "uptime"))
+    elapsed = int(value[1]) if value else None
+    match = re.search(r"^btime[ \t]+([0-9]{1,12})[ \t]*$", stat, re.M)
+    boot = int(match[1]) if match and 0 < int(match[1]) <= stamp else None
+    if elapsed is None and boot is not None:
+        elapsed = stamp - boot
+    if boot is None and elapsed is not None and elapsed <= stamp:
+        boot = stamp - elapsed
+    local = time.strftime("%Y-%m-%d %H:%M:%S %z", time.localtime(boot)) if boot is not None else None
+    return elapsed, local
+
+
+def cpu_sample(stat):
     """Return aggregate counters and the IDs of currently online CPUs."""
-    lines = smart.read(proc / "stat").splitlines()
+    lines = stat.splitlines()
     ids = [int(m[1]) for line in lines if (m := re.match(r"cpu(\d+)\s", line))]
     fields = lines[0].split() if lines else []
     # guest and guest_nice are already counted in user and nice.
@@ -170,54 +186,169 @@ def core_frequencies(root, proc, ids, values):
             for key, speeds in groups.items() if len(domains[key]) == 1}
 
 
-def zfs_arc_bytes(proc):
-    """Current resident ARC size in bytes, distinct from c, c_max and l2_size."""
-    stats = smart.read(proc / "spl/kstat/zfs/arcstats")
-    rows = re.findall(r"^[ \t]*size[ \t]+(.*)$", stats, re.M)
-    if len(rows) != 1:
-        return None
-    value = re.fullmatch(r"4[ \t]+([0-9]{1,20})[ \t]*", rows[0])
-    if not value:
-        return None
-    size = int(value[1])
-    return size if size < 2**64 else None
+ARC_PARTS = ("data_size", "metadata_size", "hdr_size", "l2_hdr_size",
+             "dbuf_size", "dnode_size", "bonus_size", "abd_chunk_waste_size")
+ARC_KEYS = ("size", "c", "c_min", "c_max", "arc_meta_used") + ARC_PARTS
+ABD_KEYS = ("scatter_data_size", "scatter_chunk_waste")
+ABD_ORDER = re.compile(r"scatter_order_(0|[1-9][0-9]?)")
+PAGE_SIZE = os.sysconf("SC_PAGE_SIZE")
 
 
-def memory_breakdown(fields, arc_bytes=None):
-    """Partition physical RAM without changing the MemAvailable usage metric."""
-    required = ("MemTotal", "MemFree", "Buffers", "Cached", "Shmem", "SReclaimable")
-    if not all(key in fields for key in required):
-        return None
-    total, free, buffers, cached, shared, reclaimable = (fields[k] for k in required)
-    # Cached includes shmem. SReclaimable belongs to the cache, not the
-    # regular allocation. Never add either to MemTotal - MemAvailable.
-    cache = cached + reclaimable - shared
-    regular = total - free - buffers - cached - reclaimable
-    if total <= 0 or cache < 0 or regular < 0:
-        return None
-    parts = dict(regular_bytes=regular, shared_bytes=shared, buffers_bytes=buffers,
-                 cache_bytes=cache, free_bytes=free)
-    # The counters are not read atomically. If the split is inconsistent,
-    # keep the original breakdown instead of clipping ARC or double counting.
-    if arc_bytes is not None and 0 <= arc_bytes <= regular:
-        parts["regular_bytes"] -= arc_bytes
-        parts["arc_bytes"] = arc_bytes
-    return parts
+def kstat_fields(path, keys, orders=False):
+    """Only accept unique kstat uint64 values. Never turn bad readings into 0."""
+    fields = {}
+    for line in smart.read(path).splitlines():
+        row = line.split()
+        if not row or (row[0] not in keys and not (orders and row[0].startswith("scatter_order_"))):
+            continue
+        key = row[0]
+        value = None
+        if (key not in fields and len(row) == 3 and row[1] == "4"
+                and re.fullmatch(r"[0-9]{1,20}", row[2])):
+            n = int(row[2])
+            if n < 2**64:
+                value = n
+        fields[key] = value
+    return fields
 
 
-def memory_usage(proc):
-    pairs = re.findall(r"^(MemTotal|MemFree|MemAvailable|Buffers|Cached|Shmem|SReclaimable):"
-                       r"[ \t]+(\d+)[ \t]+kB[ \t]*$", smart.read(proc / "meminfo"), re.M)
-    fields = {key: int(value) * 1024 for key, value in pairs}
-    total = fields.get("MemTotal", 0)
-    available = fields.get("MemAvailable", -1)
-    breakdown = memory_breakdown(fields, zfs_arc_bytes(proc))
-    if not total or not 0 <= available <= total:
-        return dict(total_bytes=total or None, used_bytes=None, available_bytes=None,
-                    percent=None, breakdown=breakdown)
-    used = total - available
-    return dict(total_bytes=total, used_bytes=used, available_bytes=available,
-                percent=round(100 * used / total, 1), breakdown=breakdown)
+def zfs_arc(proc):
+    """Read one ARC snapshot. None denotes missing data, never a measured zero."""
+    fields = kstat_fields(proc / "spl/kstat/zfs/arcstats", ARC_KEYS)
+
+    # OpenZFS 2.4.4 arc_space_consume(). Keep the raw signed discrepancy
+    # since kstats may change between reads. Never derive size from a subtotal.
+    def delta(keys):
+        if any(fields.get(k) is None for k in ("size", *keys)):
+            return None
+        return fields["size"] - sum(fields[k] for k in keys)
+
+    return dict(counters_bytes=fields,
+                size_minus_eight_parts_bytes=delta(ARC_PARTS),
+                size_minus_data_meta_and_waste_bytes=delta(
+                    ("data_size", "arc_meta_used", "abd_chunk_waste_size")))
+
+
+MEM_REQUIRED = ("MemTotal", "MemFree", "AnonPages", "Shmem", "Buffers", "Cached")
+MEM_KEYS = MEM_REQUIRED + ("MemAvailable", "Slab", "SReclaimable", "SUnreclaim",
+                           "KReclaimable", "PageTables", "SecPageTables", "VmallocUsed")
+
+
+def meminfo(proc):
+    fields = {}
+    seen = set()
+    for line in smart.read(proc / "meminfo").splitlines():
+        key, _, raw = line.partition(":")
+        if key not in MEM_KEYS:
+            continue
+        match = re.fullmatch(r"\s*([0-9]{1,20})\s+kB\s*", raw)
+        if match and key not in seen:
+            fields[key] = int(match[1]) * 1024
+        else:
+            fields.pop(key, None)
+        seen.add(key)
+    return fields
+
+
+def memory_breakdown(fields, arc_size):
+    """Retain the six diagnostic counters for existing API clients."""
+    if not all(key in fields for key in MEM_REQUIRED):
+        return None
+    total, free, anon, shared, buffers, cached = (fields[k] for k in MEM_REQUIRED)
+    if total <= 0 or cached < shared:
+        return None
+    combined_cache = buffers + cached - shared
+    residual = total - free - anon - shared - combined_cache
+    # Leave unmeasured ARC in the residual. Missing is distinct from a real zero.
+    if arc_size is not None:
+        if not 0 <= arc_size <= residual:
+            return None
+        residual -= arc_size
+    if residual < 0:
+        return None
+    return dict(anon_bytes=anon, shared_bytes=shared, buffer_cache_bytes=combined_cache,
+                arc_bytes=arc_size, residual_bytes=residual, free_bytes=free)
+
+
+def memory_details(fields, direct):
+    """Supplementary readings for tooltips and the disclosure, never extra bands."""
+    details = {}
+    if "Buffers" in fields:
+        details["buffers_bytes"] = fields["Buffers"]
+    if "Cached" in fields and "Shmem" in fields and fields["Cached"] >= fields["Shmem"]:
+        details["cache_bytes"] = fields["Cached"] - fields["Shmem"]
+    recl, unrecl = fields.get("SReclaimable"), fields.get("SUnreclaim")
+    if (recl is not None and unrecl is not None and fields.get("Slab") == recl + unrecl
+            and fields.get("KReclaimable", recl) >= recl):
+        details.update(slab_reclaimable_bytes=recl, slab_unreclaimable_bytes=unrecl)
+    if "PageTables" in fields:
+        details["page_tables_bytes"] = fields["PageTables"] + fields.get("SecPageTables", 0)
+    if "VmallocUsed" in fields:
+        details["vmalloc_bytes"] = fields["VmallocUsed"]
+    if direct is not None:
+        details["abd_bytes"] = direct
+    return details
+
+
+def abd_pages(before, after, arc):
+    """Validate scatter allocations only. The kstats bracket one meminfo/ARC read."""
+    if not before and not after:
+        return None, "unavailable" if arc else None
+    if before != after:
+        return None, "changed"
+    if any(before.get(key) is None for key in ABD_KEYS) or None in before.values():
+        return None, "invalid"
+    orders = {}
+    for key, count in before.items():
+        if key in ABD_KEYS:
+            continue
+        match = ABD_ORDER.fullmatch(key)
+        if not match:
+            return None, "invalid"
+        orders[int(match[1])] = count
+    if not orders or set(orders) != set(range(len(orders))):
+        return None, "invalid"
+    direct = PAGE_SIZE * sum(count << order for order, count in orders.items())
+    waste = before["scatter_chunk_waste"]
+    # OpenZFS 2.4.4 accounts for its special zero page in scatter_data_size
+    # but not in the order counters. The direct pages already include padding.
+    if (before["scatter_data_size"] + waste - direct != PAGE_SIZE or waste > direct
+            or arc.get("abd_chunk_waste_size", waste) != waste):
+        return None, "invalid"
+    return direct, "ok"
+
+
+def memory_snapshot(proc):
+    # Bound the work in the 5 s collector. No vmallocinfo or slab enumeration.
+    path = proc / "spl/kstat/zfs/abdstats"
+    for attempt in range(3):
+        before = kstat_fields(path, ABD_KEYS, orders=True)
+        fields = meminfo(proc)
+        arc = zfs_arc(proc)
+        after = kstat_fields(path, ABD_KEYS, orders=True)
+        total = fields.get("MemTotal", 0)
+        available = fields.get("MemAvailable", -1)
+        breakdown = memory_breakdown(fields, arc["counters_bytes"].get("size"))
+        direct, status = abd_pages(before, after, arc["counters_bytes"])
+        if direct is not None and direct > total - fields.get("MemFree", 0):
+            direct, status = None, "out_of_range"
+        if (breakdown is not None and 0 <= available <= total
+                and status in (None, "ok", "unavailable")):
+            break
+        if attempt < 2 and status in ("changed", "invalid", "out_of_range"):
+            time.sleep(0.025)
+    memory = dict(total_bytes=total or None, used_bytes=None, available_bytes=None,
+                  percent=None, breakdown=breakdown)
+    details = memory_details(fields, direct)
+    if details:
+        memory["details"] = details
+    if total and 0 <= available <= total:
+        used = total - available
+        memory.update(used_bytes=used, available_bytes=available,
+                      percent=round(100 * used / total, 2))
+    if status is not None:
+        memory["abd_status"] = status
+    return memory, arc
 
 
 class Monitor:
@@ -227,23 +358,27 @@ class Monitor:
         self.previous_cpu = None
         self.previous_ids = []
         self.history = {}
+        self.disk_io = diskio.DiskIO(root)
         self.smart = dict(smart_at=0, disks=[], smart_error="")
         self.identity = dict(product=smart.read(root / "class/dmi/id/product_name"),
                              board=smart.read(root / "class/dmi/id/board_name"),
                              cpu_model=cpu_model(self.proc))
 
-    def resources(self):
-        ticks, ids = cpu_sample(self.proc)
+    def resources(self, stat):
+        ticks, ids = cpu_sample(stat)
         previous = self.previous_cpu if self.previous_ids == ids else None
         cpu = dict(percent=cpu_percent(previous, ticks), logical_cpus=len(ids),
                    warming_up=ticks is not None and previous is None)
         self.previous_cpu, self.previous_ids = ticks, ids
         speeds = frequency_samples(self.root, self.proc, ids)
+        memory, arc = memory_snapshot(self.proc)
         return dict(cpu=cpu, frequency=frequency_summary(speeds),
-                    memory=memory_usage(self.proc)), ids, speeds
+                    memory=memory), ids, speeds, arc
 
     def snapshot(self):
-        resources, ids, speeds = self.resources()
+        # Share the same /proc/stat read between CPU accounting and boot time.
+        stat = smart.read(self.proc / "stat")
+        resources, ids, speeds, arc = self.resources(stat)
         sensors = samples(self.root)
         core_ids = {}
         for sensor in sensors:
@@ -264,7 +399,14 @@ class Monitor:
         for key, item in resources.items():
             item["trend"] = record(key, item["avg_mhz" if key == "frequency" else "percent"])
         memory = resources["memory"]
+        # Keep each pair in bytes alongside the ARC sample from this tick.
+        # A rounded usage percentage cannot recover the historical capacities.
+        for name in ("total", "available"):
+            memory[name + "_trend_bytes"] = record("memory_" + name, memory[name + "_bytes"])
         memory["breakdown_trend"] = record("memory_breakdown", memory["breakdown"])
+        arc["trend"] = record("arc", arc["counters_bytes"].get("size"))
+        if arc["counters_bytes"] or any(value is not None for value in arc["trend"]):
+            resources["arc"] = arc
         for s in sensors:
             key = (s["id"], s["label"])
             s["trend"] = record(key, s["value"])
@@ -273,13 +415,18 @@ class Monitor:
                 value = mhz.get(core) if counts[core] == 1 else None
                 s["freq_mhz"] = value
                 s["freq_trend_mhz"] = record((*key, "MHz"), value)
+        stamp = int(time.time())
+        elapsed, boot_local = host_uptime(self.proc, stat, stamp)
+        storage = dict(self.smart, disks=self.disk_io.sample(
+            self.smart["disks"], record, self.smart["smart_at"], stamp))
         self.history = cache
         warning = ""
         if not any(s["chip"] == FAN_CHIP for s in sensors):
             warning = "未发现 IT5571 风扇转速通道，请检查 ms03_it5571 模块和内核日志。"
         if any(s["value"] is None for s in sensors):
             warning += " 部分通道暂时不可读。"
-        return dict(host=socket.gethostname(), **self.identity, **self.smart, time=int(time.time()),
+        return dict(host=socket.gethostname(), **self.identity, **storage, time=stamp,
+                    uptime_seconds=elapsed, boot_time_local=boot_local,
                     resources=resources, sensors=sensors, warning=warning.strip())
 
 
@@ -478,10 +625,11 @@ def main():
             cli.exit(1, "No snapshot. Check minisforum-monitor-collector.service.\n")
     else:
         app = Monitor()
-        app.previous_cpu, app.previous_ids = cpu_sample(app.proc)
+        app.previous_cpu, app.previous_ids = cpu_sample(smart.read(app.proc / "stat"))
         start = time.monotonic()
+        app.disk_io.prime()
         app.smart = smart.collect()
-        # A single invocation also needs two samples to measure CPU use.
+        # CPU and disk rates both need two samples.
         time.sleep(max(0, 0.25 - (time.monotonic() - start)))
         print(serialize(app.snapshot()).decode())
 

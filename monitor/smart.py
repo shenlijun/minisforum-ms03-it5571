@@ -50,6 +50,18 @@ def controller_names(path):
     return [path.name.rsplit("n", 1)[0]]
 
 
+def pcie_link(endpoint):
+    """Return the current negotiated PCIe generation and lane count."""
+    speed = read(endpoint / "current_link_speed")
+    lanes = read(endpoint / "current_link_width")
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*GT/s(?:\s+PCIe)?", speed)
+    if not match or lanes not in {"1", "2", "4", "8", "12", "16", "32"}:
+        return None
+    generation = {2.5: "1.0", 5: "2.0", 8: "3.0", 16: "4.0",
+                  32: "5.0", 64: "6.0", 128: "7.0"}.get(float(match[1]))
+    return f"{generation or speed} ×{lanes}"
+
+
 def identity(root, path, dev):
     device = path / "device"
     candidates = [device, path]
@@ -57,7 +69,7 @@ def identity(root, path, dev):
         ctrl = root / "class/nvme" / dev
         candidates = [ctrl, device / dev, *candidates, ctrl / "device"]
     serial = ""
-    pcie_path = bdf = None
+    pcie_path = bdf = link = None
     for node in candidates:
         resolved = resolve_device(node)
         if not resolved:
@@ -66,13 +78,16 @@ def identity(root, path, dev):
             serial = read(node / "serial")[:128]
         if bdf is None:
             # Use the endpoint/host adapter nearest the disk, not a bridge.
-            for part in reversed(resolved.parts):
-                if PCI_BDF.fullmatch(part):
-                    pcie_path, bdf = str(resolved), part.lower()
+            for endpoint in (resolved, *resolved.parents):
+                if PCI_BDF.fullmatch(endpoint.name):
+                    pcie_path, bdf = str(resolved), endpoint.name.lower()
+                    # A SATA/SAS host adapter's link is not the drive's link.
+                    if CONTROLLER.fullmatch(dev):
+                        link = pcie_link(endpoint)
                     break
         if serial and bdf:
             break
-    return dict(serial=serial or None, pcie_path=pcie_path, pci_bdf=bdf)
+    return dict(serial=serial or None, pcie_path=pcie_path, pci_bdf=bdf, pcie_link=link)
 
 
 def devices(root):
@@ -96,6 +111,7 @@ def devices(root):
                 continue
             seen.add(dev)
             yield dict(device="/dev/" + dev, model=read(path / "device/model"),
+                       _block=(name, read(path / "diskseq")),
                        kind=kind, capacity=size, state="unknown", notes=[], metrics={},
                        hours=None, temp=None, **identity(root, path, dev))
 
@@ -155,6 +171,12 @@ def parse(d, report, rc):
         for key, field in (("read_tb", "data_units_read"), ("written_tb", "data_units_written")):
             units = integer(nv.get(field))
             m[key] = round(units * 512000 / 1e12, 3) if units is not None else None
+        # NVMe reports disjoint warning and critical ranges in minutes.
+        # An absent counter is unknown, not a verified zero.
+        warning = integer(nv.get("warning_temp_time"))
+        critical = integer(nv.get("critical_comp_time"))
+        m["hot_minutes"] = (warning + critical
+                            if warning is not None and critical is not None else None)
         if m["critical_warning"]:
             notes.append("NVMe 严重警告 0x%02x" % m["critical_warning"])
         if m["media_errors"]:

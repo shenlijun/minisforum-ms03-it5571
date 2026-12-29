@@ -4,9 +4,9 @@
 
 一个 amd64 DEB 安装 MS-03 专用 DKMS 驱动、lm-sensors 检测工具、采集服务和中文 Web 面板。支持 Proxmox VE 和 Debian 宿主机。风扇由 BIOS 调速，驱动没有 PWM、强制匹配或调试寄存器接口。
 
-![MS-03 硬件监控面板在浅色与深色主题之间切换，展示系统信息、各核心温度与频率和硬盘健康](docs/dashboard.gif)
+![MS-03 硬件监控面板明暗主题切换，展示开机时长、CPU、内存、ZFS ARC、温度、风扇和硬盘 I/O](docs/dashboard.gif)
 
-*动图每 3 秒切换一次主题，使用示例主机名、硬盘型号和模拟数据。实际面板默认折叠核心详情，点击「CPU信息」下方的「查看详情」即可展开。*
+*动图展示 0.1.1-10 的默认布局，每 3 秒切换一次主题。主机名、硬盘型号和读数均为示例。CPU 核心、ZFS ARC 和硬盘详情默认收起。*
 
 > **风扇通道**　「CPU信息」中的「风扇」为 TACH1（fan1），「SSD 风扇」为 TACH3（fan3）。TACH2（fan2）与 PCIe 风扇的对应关系尚未确认，面板不显示该通道。驱动、命令行和采集接口仍保留三路读数。
 
@@ -26,7 +26,7 @@ cat /sys/class/dmi/id/{sys_vendor,product_name,board_name}
 在下载目录执行。校验文件用于核对完整性，安装只需要一个 DEB。APT 需要能访问已配置的软件源以补齐系统依赖。
 
 ```bash
-deb=minisforum-ms03-it5571_0.1.1-9_amd64.deb
+deb=minisforum-ms03-it5571_0.1.1-10_amd64.deb
 sha256sum -c "$deb.sha256" &&
 apt update &&
 apt install "./$deb"
@@ -66,15 +66,18 @@ journalctl -u minisforum-monitor.service -b -n 15 --no-pager
 
 | 监测内容 | 读取方式 |
 | --- | --- |
+| 开机时长 | 页眉显示宿主机已运行的天、小时和分钟，每 5 秒随采样刷新。悬停可查看服务器本地开机日期、时间和时区偏移。 |
 | CPU 使用率 | 对比相邻两次 `/proc/stat` 的整机 CPU 计数，扣除空闲和 I/O 等待时间，虚拟机运行时间只计一次。首次采样或在线 CPU 变化后，等待下一次采样。 |
 | CPU 实时频率 | 显示采样时各逻辑 CPU 的平均频率及最低、最高值（GHz）。优先读取 sysfs 的 `cpuinfo_cur_freq`，再读 `scaling_cur_freq`，缺失时按编号从 `/proc/cpuinfo` 补齐。仅统计有有效读数的 CPU，数值取决于驱动上报。 |
-| 内存占用 | 从 `/proc/meminfo` 读取 `MemTotal` 和 `MemAvailable`，两者之差为已用内存。显示占用率、已用和总容量（GiB），不含交换空间。 |
+| 内存占用 | 从 `/proc/meminfo` 读取 `MemTotal` 和 `MemAvailable`，两者之差为已用内存。显示总计、已用、ZFS ARC、可用和占用率，不含交换空间。 |
 | 风扇转速 | PMC2 端口 0x68 和 0x6c，仅发送读转速命令。高低字节交叉校验，0 RPM 与读取失败分开显示。 |
 | 温度 | 从 acpitz、coretemp 等系统 hwmon 设备读取温度。IT5571 仅用于风扇转速。 |
 | 变化趋势 | 每 5 秒采样，保留最近 120 个点。重启采集服务后重新积累。 |
-| 硬盘健康 | 约每 5 分钟读取直连 ATA、NVMe、SCSI 设备的 SMART 信息。展示温度、通电时间、寿命和错误计数，不发起自检。 |
+| 硬盘信息 | 每 5 秒采集磁盘 I/O，每隔约 5 分钟读取直连 ATA、NVMe、SCSI 设备的 SMART 信息，不发起自检。 |
 
 ### 系统信息
+
+开机时长取自 `/proc/uptime` 第一列，开机时间取自 `/proc/stat` 的 `btime`。若其中一项暂时不可用，采集器会结合服务器采样时间和另一项计算。两项都不可用时隐藏时长。重启监控服务或刷新浏览器不会重置开机时长。`GET /api/status` 的顶层字段 `uptime_seconds` 为已运行的整秒数，`boot_time_local` 为服务器本地开机时间。
 
 桌面端第一行左侧为「CPU信息」，右侧为「内存占用」。两张卡片等高，窗口宽度小于 880 像素时改为上下排列。
 
@@ -82,28 +85,32 @@ journalctl -u minisforum-monitor.service -b -n 15 --no-pager
 
 第二行左侧为 ACPI 温度，右侧为 SSD 风扇。若系统还提供其他温度传感器，将在下一行显示。
 
-`GET /api/status` 中的 `resources` 包含 `cpu`、`frequency` 和 `memory`，频率以 MHz 返回，内存容量以字节返回。`minisforum-monitor once` 会单独间隔至少 250 毫秒采样两次以计算 CPU 使用率。
+`GET /api/status` 中的 `resources` 包含 `cpu`、`frequency` 和 `memory`，频率以 MHz 返回，内存容量以字节返回。`minisforum-monitor once` 会单独间隔至少 250 毫秒采样两次以计算 CPU 使用率和磁盘 I/O 速率。
 
-### 内存分布
+### 内存分布与 ZFS ARC
 
-内存卡片用横向分段条展示当前物理内存的分布，每 5 秒更新一次。条形总宽度代表 MemTotal。图例按从左到右、从上到下的顺序排列，色标与名称、数值与单位分别居中。将鼠标停在色段或图例上可查看容量和占总内存的百分比。
+内存卡片与 CPU 卡片使用相同的四列布局。半透明面积图显示最近 10 分钟的内存变化，整张图的高度代表当时的总计。下方的已用和上方的可用相加等于总计。蓝色区域表示已用中的 ZFS ARC，绿色区域表示其余已用内存，紫色区域表示可用内存。悬停可查看同一采样时刻的四个读数。
 
-| 从左到右 | 颜色 | 计算方式 |
+| 读数 | 计算方式 | 当前值所在的 API 字段 |
 | --- | --- | --- |
-| 常规 | 绿色 | MemTotal − MemFree − Buffers − Cached − SReclaimable，再扣除单列的 ARC |
-| 共享 | 紫色 | Shmem |
-| 缓冲 | 蓝色 | Buffers |
-| 缓存 | 金色 | Cached + SReclaimable − Shmem |
-| ZFS ARC | 玫红色 | `/proc/spl/kstat/zfs/arcstats` 的 `size`，以字节计 |
-| 空闲 | 灰色 | MemFree |
+| 总计 | MemTotal | `memory.total_bytes` |
+| 已用 | MemTotal − MemAvailable，含 ARC | `memory.used_bytes` |
+| ZFS ARC | OpenZFS 当前大小，只在已用区域内着色 | `arc.counters_bytes.size` |
+| 可用 | MemAvailable，包含内核估计可回收的部分 | `memory.available_bytes` |
 
-右上角的「可用」为 MemAvailable，包含系统估计可回收的部分内存。灰色段只表示当前空闲的内存。卡片底部的占用率仍按 (MemTotal − MemAvailable) / MemTotal 计算。
+面积和占用率均按原始字节数计算。总计、已用、可用以同一单位保留两位小数时，按余数分配末位，保证显示的已用与可用相加等于总计。悬停各图例可查看原始字节数。缺少总计或可用时，图中该处留空。ARC 缺测时只绘制已用和可用。若 ARC 超过已用，保留原始读数，暂停绘制该点的 ARC 层。
 
-ARC 取当前内存中的大小，不计入 L2ARC 容量。面板将 ARC 从原「常规」项中扣除后单独显示。两个计数器独立读取，分布为估计值。ARC 超过常规占用、统计文件不可读或格式异常时，本次不拆分 ARC。近 10 分钟有 ARC 样本时保留图例，缺测显示“—”，零值显示“0 B”。没有 ARC 的主机显示五项，第二行的缓存和空闲居中排列。
+内存卡片中的 ZFS ARC 占比按宿主机总内存计算。点击「查看详情」展开「ZFS ARC 详情」，点击「收起详情」即可折叠。左侧按四列两行显示数据缓存、元数据缓存、ARC 头部、L2ARC 头部、Dbuf、Dnode、Bonus 缓冲和 ABD 对齐损耗。右侧色条与八项图例一一对应，整条代表 ARC 上限 `c_max`，灰色部分表示距上限的差额。色条下方依次显示当前大小 `size`、下限 `c_min`、目标 `c` 和上限 `c_max`。窄屏下两侧内容上下排列。
 
-接口保留原来的 memory.percent、memory.trend、memory.breakdown 和 memory.breakdown_trend。分项和空闲量以字节返回。无法完整分项时该次记录为 null，页面显示缺测。升级期间若旧版采集服务只有总占用率历史，图表会标明当前只显示占用率。
+各色段按原始字节数除以上限绘制。零值保留读数，色段宽度为零。若上限无效、采样不完整、分项合计与当前大小有差异或当前大小超过上限，面板显示提示并保留有效读数，下一次采样时再检查。Slab、页表、ZFS ABD 和 vmalloc 仅供对照，不重复计入色条。
 
-分项算法参考 [htop 的 Linux 实现](https://github.com/htop-dev/htop/blob/main/linux/LinuxMachine.c) 和 [Linux 内核 meminfo 文档](https://docs.kernel.org/filesystems/proc.html#meminfo)。
+采集器每 5 秒读取 `/proc/meminfo` 和可用的 OpenZFS 计数，按每 kB 1024 字节换算。采样前后读取 `/proc/spl/kstat/zfs/abdstats`，用系统页大小乘以各阶分配块数与 2 的对应次幂的乘积之和。前后计数需要一致，并核对 OpenZFS 2.4.4 特殊零页产生的一页差额以及 ARC 报告的对齐损耗。读数变化或校验失败时最多采样三次。ABD 校验失败仅影响 ARC 详情，不会额外扣减或改写 ARC。
+
+`/api/status` 的 `resources.memory.total_trend_bytes` 和 `available_trend_bytes` 分别保存总计和可用的字节历史，与 `resources.arc.trend` 按采样点对应。缺测记作 null。保留原有 `resources.memory.trend` 占用率和 `breakdown`、`breakdown_trend` 六项诊断数据，供已有客户端使用。`resources.memory.details` 提供可用的缓冲、页缓存和内核对照读数。`resources.arc.counters_bytes` 为原始 ARC 计数，`trend` 为大小历史。`size_minus_eight_parts_bytes` 和 `size_minus_data_meta_and_waste_bytes` 分别表示当前大小减八项之和，以及 size − data_size − arc_meta_used − abd_chunk_waste_size。缺少计数时差额为 null。
+
+参考 [OpenZFS 2.4.4 ABD 分配与计数](https://github.com/openzfs/zfs/blob/zfs-2.4.4/module/os/linux/zfs/abd_os.c) 和 [Linux 内核栈分配](https://docs.kernel.org/mm/vmalloced-kernel-stacks.html)。
+
+参考 [Linux 内核 meminfo 说明](https://docs.kernel.org/filesystems/proc.html#meminfo) 和 [OpenZFS 2.4.4 ARC 记账实现](https://github.com/openzfs/zfs/blob/zfs-2.4.4/module/zfs/arc.c#L2626-L2669)。
 
 ### 核心温度与频率
 
@@ -127,9 +134,9 @@ ARC 取当前内存中的大小，不计入 L2ARC 容量。面板将 ARC 从原�
 
 CPU 卡片显示四列读数。第一行是色标和名称，第二行是数值和单位。各核心和其他独立指标保持标题与读数在左、趋势图在右的布局，窄屏时图表移至读数下方。
 
-桌面和移动端的趋势图、内存分段条都使用直角，外层卡片保留圆角。趋势图采用均匀底色，不显示渐变、网格或绘图区边框。「CPU信息」中的四条曲线使用半透明填充，重叠区域降低填充浓度，顶部不绘制实线。展开后的各核心和其他独立卡片中，面积图不透明度为深色模式 64%、浅色模式 46%。
+桌面和移动端的趋势图、ARC 详情中的分段条都使用直角，外层卡片保留圆角。趋势图采用均匀底色，不显示渐变、网格或绘图区边框。「CPU信息」中的四条曲线使用半透明填充，重叠区域降低填充浓度，顶部不绘制实线。展开后的各核心和其他独立卡片中，面积图不透明度为深色模式 64%、浅色模式 46%。
 
-所有趋势图的纵轴范围固定。超出范围的采样点贴着图表边界显示，卡片和悬停提示仍显示实测值。
+系统信息中的趋势图纵轴范围固定。超出范围的采样点贴着图表边界显示，卡片和悬停提示仍显示实测值。
 
 | 指标 | 纵轴范围 |
 | --- | --- |
@@ -152,17 +159,36 @@ CPU 卡片显示四列读数。第一行是色标和名称，第二行是数值�
 | 16–23 | E-Core 1–8 |
 | 32–35 | L-Core 1–4 |
 
-### 硬盘标识与 PCIe 位置
+### 硬盘信息
 
-点击硬盘可展开详情。每个控制器只采集一次 NVMe SMART，多命名空间共用同一组数据。
+每张卡片显示设备、型号、SMART 状态和温度。左图叠加读取速度、写入速度和 I/O 负载，右图叠加读取延迟、写入延迟和实时 IOPS。悬停图表查看同一时刻的三项读数，悬停指标名可查看当前量程。负载固定为 0–100%，速度、延迟和 IOPS 分别从 0–500 MB/s、0–1 ms、0–25,000 次/s 起，按当前历史峰值加倍扩展。每块盘的读写速度共用量程，读写延迟也共用量程。
+
+硬盘型号固定单行显示。桌面布局按最长型号分配左栏宽度，两张图表等量缩短，各硬盘的图表起点保持对齐。图表缩到最小宽度后才减小型号字号。极长的型号可悬停查看全文。
+
+每 5 秒从 [Linux 块设备统计](https://docs.kernel.org/block/stat.html) 读取整盘或命名空间的计数，按单调时钟测得的实际间隔计算增量，不重复计算分区，也不增加 SMART 命令。首次采样、计数器回退、设备替换或统计缺失时，曲线对应位置留空。服务启动后需要两次有效的速率读数才能绘制曲线。
+
+温度、标识、SMART 详情和 I/O 指标暂时缺失时，卡片沿用同一块盘上次有效的读数。点状下划线标记沿用值，悬停可查看原采样时间。新采到的 0 会立即显示，SMART 的本轮健康状态和告警始终保留。尚无有效值时，页面根据情况提示待采样、未读取或未提供。刷新网页保留历史值，重启采集服务、移除或更换硬盘会清除对应缓存。
+
+| 指标 | 每块盘的 `io` 字段 | 计算方式 |
+| --- | --- | --- |
+| 读取和写入速度 | `read_mbps`、`write_mbps` | 读取或写入的扇区增量 × 512 ÷ 采样秒数 ÷ 1,000,000，以 MB/s 显示。 |
+| I/O 负载 | `busy_pct` | 设备活跃毫秒数增量 ÷ 采样毫秒数 × 100%，上限 100%。多队列设备的忙碌时间占比不能直接表示带宽饱和度。 |
+| 读取和写入延迟 | `read_ms`、`write_ms` | 分别用读、写耗时增量除以对应的完成请求数增量，单位为 ms。当前区间没有对应请求时，卡片保留上次有效延迟，曲线该点留空。 |
+| 实时 IOPS | `iops` | 已完成的读写请求数增量之和 ÷ 采样秒数。单独统计的 discard、flush 不计入。 |
+
+`/api/status` 中的 `disks[].io.trend` 按上述字段各保存至多 120 个采样点。每个 NVMe 控制器只采集一次 SMART。多个命名空间的读写计数合并，延迟按完成请求数加权。若同一周期多个命名空间都有忙碌时间，无法从各自计数确定重叠时长，负载留空。多个控制器共享同一命名空间且无法独立归属时，不把同一份 I/O 重复分摊给各控制器。
+
+点击卡片展开设备标识。NVMe 详情包含两行共 12 项指标，通电时间紧邻通电次数。末项“高温累计时间”取 [NVMe SMART](https://manpages.debian.org/trixie/libnvme-dev/nvme_smart_log.2.en.html) 的 `warning_temp_time` 与 `critical_comp_time` 之和，以分钟计，分别覆盖警告和临界温度区间。若设备或 smartctl 未提供任一计数，则 `metrics.hot_minutes` 为 `null`。ATA 和 SCSI 设备保留各自能读取的属性。
 
 | 详情 | API 字段 | 数据来源 |
 | --- | --- | --- |
+| 容量 | `capacity` | 设备报告的字节容量，按十进制 TB 或 GB 显示。 |
 | 序列号 | `serial` | 优先读取 sysfs 的 serial 属性，缺失时使用同一轮 smartctl 返回的 serial_number。不会为查序列号额外唤醒休眠盘。 |
 | 总线地址 | `pci_bdf` | 从解析后的路径中选取最靠近设备的 PCI 地址，例如 `0000:04:00.0`。NVMe 显示端点地址，SATA、SAS 等显示上游控制器地址，因此多块盘可能共用一个地址。 |
+| PCIe 链路 | `pcie_link` | NVMe 端点的 `current_link_speed` 和 `current_link_width`。显示当前协商代际和通道宽度，例如 4.0 ×4。 |
 | PCIe 路径 | `pcie_path` | 解析 `/sys/class/nvme/<控制器>`、`/sys/block/<设备>/device` 等软链接后得到的完整设备路径，保留途经的 PCI 桥。 |
 
-缺失字段在网页中显示为“—”，在 API 中为 `null`。可用 `readlink -f /sys/class/nvme/nvme0` 或 `readlink -f /sys/block/sda/device` 核对路径，设备名按实际情况替换。
+API 的原始字段及曲线保留缺测值。仅当卡片需要沿用旧值时，`disks[].last_good` 才包含相应的 `fields`、`metrics` 或 `io` 字段，分别用 `value` 和 `at` 记录上次有效值及其 Unix 时间戳（秒）。可用 `readlink -f /sys/class/nvme/nvme0` 或 `readlink -f /sys/block/sda/device` 核对路径，设备名按实际情况替换。
 
 ## 传感器检测与排错
 
