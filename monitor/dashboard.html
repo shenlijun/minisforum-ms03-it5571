@@ -13,29 +13,33 @@
 --ok:#50dfa2;--warn:#ffc56f;--crit:#ff8892;
 color-scheme:dark;--chart-height:72px;--value-height:56px;--value-gap:10px;
 --blue:#64baff;--gold:#ffcf70;--violet:#be9aff;--mint:#3fe0b9;--pink:#fa91b9;--core-freq:#88baff;--lime:#b1dc79;--peach:#ffae68;
---plot-tint:9%;--sensor-alpha:.64;
+--trend-edge:.88;--core-edge:.71;
+--fill-cpu:.24;--fill-frequency:.22;--fill-package:.23;--fill-fan:.23;
+--fill-coreFrequency:.19;--fill-temperature:.23;--fill-acpi:.24;--fill-ssd:.24;
+--fill-used:.24;--fill-arc:.24;
 --cpu-usage:#50baff;--cpu-frequency:#aa8bff;--cpu-temperature:#ffae68;--cpu-fan:#3fe0b9;
---cpu-bg:#273950;--memory-bg:#0e192a;
---mem-used-alpha:.65;--mem-arc-alpha:.76;--mem-available-alpha:.32;
---usage-alpha:.70;--frequency-alpha:.62;--temperature-alpha:.64;--fan-alpha:.68;
---mem-used:#40c9a1;--mem-available:#b29af8;--mem-buffer_cache:#f6c267;--mem-total:#90a6c4;--mem-arc:#7badff;
---mem-free:#405470;--mem-free-dot:#849ab6;
+--cpu-bg:#273950;
+
+--mem-used:#43b59c;--mem-available:#b29af8;--mem-buffer_cache:#f6c267;--mem-arc:#649eef;
+--mem-available-dot:#516b8b;
 --arc-l2:#abc0da;--arc-dnode:#56d1e5;--arc-bonus:#ff966f;--arc-waste:#f282af;
---guide:rgba(215,233,255,.52);--tip:#101c2d;--tip-border:#486480;--shadow:#02081380;
+--guide:rgba(215,233,255,.52);--tip:#101c2d;--tip-border:#486480;
 font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif;color:var(--fg);background:var(--bg);font-variant-numeric:tabular-nums}
 :root[data-theme="light"]{color-scheme:light;
   --bg:#f1f5fa;--bg2:#ffffff;--bg3:#e9f1fb;--line:#d8e3ef;--fg:#172a42;--muted:#50647d;
   --ok:#087655;--warn:#915100;--crit:#bd3344;
   --blue:#186eb4;--gold:#af6d09;--violet:#7854c8;--mint:#00947b;--pink:#c34f83;--core-freq:#3565b3;--lime:#5d8329;--peach:#da6525;
-  --plot-tint:7%;--sensor-alpha:.46;
+  --trend-edge:.9;--core-edge:.68;
+  --fill-cpu:.20;--fill-frequency:.19;--fill-package:.20;--fill-fan:.20;
+  --fill-coreFrequency:.17;--fill-temperature:.21;--fill-acpi:.20;--fill-ssd:.20;
+  --fill-used:.20;--fill-arc:.20;
   --cpu-usage:#1777cf;--cpu-frequency:#7953d4;--cpu-temperature:#da6525;--cpu-fan:#00947b;
   --cpu-bg:#f3f7fc;
-  --mem-used-alpha:.49;--mem-arc-alpha:.67;--mem-available-alpha:.21;
-  --usage-alpha:.51;--frequency-alpha:.41;--temperature-alpha:.36;--fan-alpha:.45;
-  --mem-used:#12987d;--mem-available:#9163d9;--mem-buffer_cache:#cd8112;--mem-total:#6e86a5;--mem-arc:#4078d2;
-  --mem-free:#e5ebf3;--mem-free-dot:#8493aa;
+
+  --mem-used:#229b89;--mem-available:#9163d9;--mem-buffer_cache:#cd8112;--mem-arc:#3778c9;
+  --mem-available-dot:#a2b7d0;
   --arc-l2:#7388a3;--arc-dnode:#2cacc6;--arc-bonus:#de7752;--arc-waste:#ce5486;
-  --guide:rgba(23,42,66,.44);--tip:#ffffff;--tip-border:#b8cbde;--shadow:#142d4c24}
+  --guide:rgba(23,42,66,.44);--tip:#ffffff;--tip-border:#b8cbde;}
 *{box-sizing:border-box}body,h1,h2,h3,p{margin:0}main{max-width:1250px;margin:auto;padding:0 30px 36px}
 header,.row,footer{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 header{padding:23px 0;border-bottom:1px solid var(--line)}h1{font-size:19px;font-weight:620}
@@ -85,10 +89,12 @@ section{margin-top:27px}h2{font-size:17px;font-weight:700}
 .stat.frequency .key:before{background:var(--cpu-frequency)}
 .stat.package .key:before{background:var(--cpu-temperature)}
 .stat.fan .key:before{background:var(--cpu-fan)}
-.stat.total .key:before{background:var(--mem-total)}
+#memoryNumbers .stat .key:before{opacity:1}
+.stat.total .key:before{background:#000}
+:root[data-theme="dark"] .stat.total .key:before{box-shadow:inset 0 0 0 1px #6e819a}
 .stat.used .key:before{background:var(--mem-used)}
 .stat.arc .key:before{background:var(--mem-arc)}
-.stat.available .key:before{background:var(--mem-available)}
+.stat.available .key:before{background:var(--mem-available-dot)}
 .stat .value{font-size:12px;line-height:26px;height:26px}
 .stat .value .unit{margin-left:4px}
 .stat b{font-size:22px;font-weight:600;line-height:26px}
@@ -96,36 +102,37 @@ section{margin-top:27px}h2{font-size:17px;font-weight:700}
 .summary-panel .overview{display:flex;flex-direction:column}
 #cpuPlot,#memoryPlot{flex:1 0 var(--plot-height);position:relative}
 #cpuPlot svg,#memoryPlot svg{position:absolute;inset:0}
-.memory-bar{height:22px;margin-top:9px;border-radius:0;overflow:hidden}
-.memory-bar svg{display:block;width:100%;height:100%;shape-rendering:crispEdges}
-.memory-bar .empty{font-size:13px;color:var(--muted);background:var(--memory-bg,var(--cpu-bg))}
-.arc-legend .stat{align-items:center;min-width:0;gap:2px}
-.arc-legend .stat+.stat:before{left:0;height:32px}
+.arc-legend .stat{align-items:flex-start;min-width:0;gap:4px}
 .arc-legend .key{justify-content:center;gap:6px;line-height:16px}
-.arc-legend .key:before{width:9px;height:9px;border-radius:50%;opacity:1}
+.arc-legend .key:before{width:10px;height:10px;border-radius:2px;flex:none;opacity:1}
 .arc-legend .value{display:flex;align-items:baseline;justify-content:center;gap:5px;
-  height:24px;line-height:24px;font-variant-numeric:tabular-nums}
+  height:auto;min-height:24px;line-height:24px;font-variant-numeric:tabular-nums}
 .arc-legend .value .unit{margin:0}
 /* The two halves line up with the insets of the CPU and memory cards above. */
 .arc-layout{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));position:relative;
   column-gap:calc(2 * var(--inset) + 14px)}
 .arc-layout:before{content:"";position:absolute;inset:4px auto 3px 50%;width:1px;background:var(--line)}
-.arc-layout h3{font-size:15px;font-weight:700}
-.arc-legend{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));row-gap:10px}
+.arc-layout h3{font-size:15px;font-weight:700;line-height:24px}
+.arc-legend{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));column-gap:var(--stat-gap)}
 .arc-legend .stat:nth-child(4n+1):before,#arcLimits .key:before{display:none}
 .arc-legend .key:before{background:var(--dot)}
 .arc-legend b{font-size:17px;line-height:24px}
-#arcParts{margin-top:10px}
-.arc-usage{display:grid;grid-template-rows:auto 42px auto;gap:10px;align-items:center;min-width:0}
-#arcBar{margin:0}
-#arcBar .empty{display:block;padding:0;text-align:center;font-size:12px;line-height:1.5}
+#arcParts{margin-top:10px;row-gap:24px}
+.arc-usage{display:grid;grid-template-rows:auto auto 1fr;gap:10px;align-items:start;min-width:0}
+.arc-plot{min-width:0;height:72px;background:var(--cpu-bg);border-radius:0;overflow:hidden}
+.arc-plot svg{display:block;width:100%;height:100%}
+.arc-plot .empty{display:grid;place-items:center;min-height:100%;text-align:center;font-size:12px;
+  padding:0 8px;line-height:1.5;background:transparent}
+#arcBar .part-fill{opacity:.5}
+#arcBar .room .part-fill{opacity:0}
+#arcBar .room:hover .part-fill{opacity:.3}
 #arcBar .warn{color:var(--warn)}
 .arc-foot{display:flex;align-items:baseline;gap:6px 16px;padding-top:10px;border-top:1px solid var(--line);
   margin-top:11px;line-height:1.65}
 #arcAccounting{min-width:0;overflow-wrap:anywhere}
 #arcHeadroom{white-space:nowrap;margin-left:auto}
-#arcHeadroom.available:before{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;
-  background:var(--mem-free-dot);margin-right:6px}
+#arcHeadroom.available:before{content:"";display:inline-block;width:10px;height:10px;border-radius:2px;
+  background:var(--mem-available-dot);margin-right:6px}
 .overview .reading{display:block;min-width:0;height:var(--plot-height);background:var(--cpu-bg);
   border-radius:0;overflow:hidden}
 .overview .reading svg{height:100%;background:transparent;margin:0}
@@ -160,11 +167,12 @@ button.summary-foot[aria-expanded="true"] .expand,button.summary-foot[aria-expan
 .tile .label{grid-area:1/1;overflow-wrap:anywhere}
 .reading{display:contents}
 .reading>div{grid-area:2/1;align-self:center;margin-top:var(--value-gap);white-space:nowrap}
-/* Use the series color for a uniform tint beneath the chart. */
+/* Use the same chart background for every sensor. */
 .reading svg{display:block;width:100%;min-width:0;height:var(--chart-height);overflow:hidden;
   grid-area:1/2/3/3;align-self:center;margin-bottom:7px;
-  border-radius:0;background-color:color-mix(in srgb,currentColor var(--plot-tint),transparent);
+  border-radius:0;background-color:var(--cpu-bg);
   cursor:crosshair;pointer-events:all}
+.reading svg path{shape-rendering:geometricPrecision}
 .reading svg *{pointer-events:none}
 #trendHover{position:fixed;z-index:20;width:1px;pointer-events:none;background:var(--guide)}
 .core .reading>div{margin-top:0;line-height:1.2}
@@ -180,7 +188,7 @@ button.summary-foot[aria-expanded="true"] .expand,button.summary-foot[aria-expan
   background:currentColor;border:2px solid var(--bg2);box-shadow:0 0 0 1px currentColor;border-radius:50%}
 #frequencyDot,#fanDot{width:8px;height:8px}
 #trendTip{position:absolute;width:max-content;max-width:calc(100vw - 16px);padding:4px 9px;border:1px solid var(--tip-border);border-radius:6px;
-  background:var(--tip);color:var(--fg);box-shadow:0 3px 12px var(--shadow);font-size:13px;font-weight:600;line-height:19px}
+  background:var(--tip);background:color-mix(in srgb,var(--tip) 83%,transparent);color:var(--fg);font-size:13px;font-weight:600;line-height:19px}
 #trendTip.multi{display:grid;grid-template-columns:max-content 1em minmax(0,max-content);align-items:baseline}
 #trendTip .tip-name{display:flex;justify-content:space-between;align-items:baseline;white-space:pre}
 #trendTip .tip-name > :first-child{transform:translateX(var(--lead-offset,0))}
@@ -191,10 +199,12 @@ button.summary-foot[aria-expanded="true"] .expand,button.summary-foot[aria-expan
 .empty,#diskNote,#warning{padding:13px 0;color:var(--muted);font-size:14px}
 #warning,#diskNote,.warn{color:var(--warn)}#warning:empty,#diskNote:empty{display:none}
 #drives{margin-top:12px;display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
-.disk{--stat-gap:17px;--iops:#5ad1ef;--rd-alpha:.71;--wr-alpha:.71;--load-alpha:.70;
-  --rl-alpha:.80;--wl-alpha:.74;--io-alpha:.66}
-:root[data-theme="light"] .disk{--iops:#078ab9;--rd-alpha:.60;--wr-alpha:.62;--load-alpha:.59;
-  --rl-alpha:.74;--wl-alpha:.66;--io-alpha:.52}
+.disk{--stat-gap:17px;--iops:#5ad1ef;
+  --fill-read_mbps:.23;--fill-write_mbps:.22;--fill-busy_pct:.21;
+  --fill-read_ms:.23;--fill-write_ms:.22;--fill-iops:.22}
+:root[data-theme="light"] .disk{--iops:#078ab9;
+  --fill-read_mbps:.20;--fill-write_mbps:.19;--fill-busy_pct:.19;
+  --fill-read_ms:.20;--fill-write_ms:.19;--fill-iops:.19}
 /* Reserve equal space for both charts. All rows follow the widest model. */
 .disk summary{position:relative;display:grid;--disk-gap:32px;--id-min:212px;--io-min:300px;
   --id-max:calc(100% - 2 * (var(--disk-gap) + var(--io-min)));
@@ -263,16 +273,20 @@ footer{margin-top:28px;border-top:1px solid var(--line);padding-top:17px}
 @media(max-width:950px){
   #temps{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
-@media(min-width:880px) and (max-width:1099px){
-  .arc-legend .key{font-size:12px;gap:4px}
-  .arc-legend .value{gap:3px;font-size:10px}
-  .arc-legend b{font-size:15px}
+@media (min-width:880px) and (max-width:1100px){
+  #arcBody .arc-legend .key{font-size:12px;gap:4px}
+  #arcBody .arc-legend b{font-size:15px}
+  #arcBody .arc-legend .value{font-size:10px;gap:3px}
+  #arcBody .arc-legend .key:before{width:8px;height:8px}
+  #arcBody .arc-legend .stat{gap:3px}
 }
 @media(max-width:879px){
+  #arcBody #arcParts{row-gap:14px}
+  #arcBody .arc-legend b{font-size:17px}
   .summary-grid{grid-template-columns:minmax(0,1fr)}
   .arc-layout{grid-template-columns:minmax(0,1fr);row-gap:14px}
   .arc-layout:before{display:none}
-  .arc-usage{border-top:1px solid var(--line);padding-top:10px;grid-template-rows:auto auto auto}
+  .arc-usage{border-top:1px solid var(--line);padding-top:10px}
   .arc-foot{flex-wrap:wrap}
   #coreBody{grid-row:2}
   .stat b{font-size:21px}
@@ -286,13 +300,20 @@ footer{margin-top:28px;border-top:1px solid var(--line);padding-top:17px}
   #resources .sub{grid-area:4/1;font-size:12px}
 }
 @media(max-width:680px){
+  #arcBody .arc-legend .key:before{width:8px;height:8px}
+  #arcBody .arc-legend .key{font-size:12px;gap:4px}
+  #arcBody .arc-legend b{font-size:16px}
+  #arcBody .arc-legend .value{gap:3px;font-size:11px}
   .summary-grid{--stat-gap:8px;--plot-height:74px}
   .stat .key:before{width:8px;height:8px}
   #temps,#resources,.summary-grid{gap:8px}
 }
 @media(max-width:540px){
+  #arcBody #arcParts,#arcBody #arcLimits{row-gap:12px}
+  #arcBody .arc-legend .key{font-size:12px}
+  #arcBody .arc-legend b{font-size:17px}
+  #arcBody .arc-usage>.row{gap:6px}
   .summary-grid{--inset:9px}
-  .memory-bar{height:19px}
   .arc-legend{grid-template-columns:repeat(2,minmax(0,1fr))}
   .arc-legend .stat:nth-child(odd):before{display:none}
   .arc-layout h3{font-size:13px}
@@ -329,6 +350,7 @@ footer{margin-top:28px;border-top:1px solid var(--line);padding-top:17px}
   #arcDetails{flex-wrap:wrap;gap:5px}
 }
 @media(max-width:355px){#temps{grid-template-columns:1fr}.stat b{font-size:14px}}
+@media(max-width:345px){#arcBody .arc-legend b{font-size:15px}}
 @media(max-width:319px){
   #resources{grid-template-columns:minmax(0,1fr)}
   .stat-row{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:10px}
@@ -467,14 +489,17 @@ footer{margin-top:28px;border-top:1px solid var(--line);padding-top:17px}
   </div>
   <div class="core-body" id="arcBody" hidden>
     <div class="arc-layout">
-      <div>
+      <div class="arc-breakdown">
         <h3>ZFS ARC 详情</h3>
         <div class="arc-legend" id="arcParts"></div>
       </div>
       <div class="arc-usage">
-        <div class="row"><h3>ARC 占用</h3><small id="arcRatio"></small></div>
-        <div class="memory-bar" id="arcBar"></div>
+        <div class="row">
+          <h3>ARC 占用</h3>
+          <small id="arcRatio"></small>
+        </div>
         <div class="arc-legend" id="arcLimits"></div>
+        <div id="arcBar" class="arc-plot"></div>
       </div>
     </div>
     <div class="arc-foot sub"><p id="arcAccounting"></p><span id="arcHeadroom"></span></div>
@@ -519,20 +544,57 @@ function temperatureColor(s,slot){
 const trendData=new WeakMap();
 // History is in display units here, including GHz after conversion from MHz.
 const axisMax={'%':100,'GHz':4.7,'RPM':8000,'°C':100};
-function seriesGeometry(history,unit,fixedMax=axisMax[unit]){
-  // Close each continuous run separately so missing samples stay empty.
-  const runs=[],heights=[];
-  let run=null;
-  history.forEach((v,i)=>{
-    if(!Number.isFinite(v)){run=null;return}
-    const x=(i*140/(history.length-1)).toFixed(2);
-    // A fixed scale clips only the drawing. The reading and extrema stay raw.
-    const y=42*(1-Math.max(0,Math.min(v,fixedMax))/fixedMax);
-    heights[i]=y/42;
-    if(!run){run={start:x,d:'M'};runs.push(run)}
-    else run.d+='L';
-    run.d+=x+' '+y.toFixed(2);
+// Smooth only the plotted series. Keep the range and end readings anchored,
+// and feather each correction into its neighbours to avoid a new sharp tip.
+function smoothTrace(y){
+  if(y.length<5)return y;
+  const last=y.length-1,lo=Math.min(...y),hi=Math.max(...y);
+  const at=i=>y[Math.min(last,Math.max(0,i))];
+  const soft=y.map((v,i)=>(at(i-2)+4*at(i-1)+6*v+4*at(i+1)+at(i+2))/16);
+  const anchor=i=>i===0||i===last||y[i]===lo||y[i]===hi;
+  return soft.map((v,i)=>{
+    if(anchor(i))return y[i];
+    for(const j of [i-1,i+1])if(anchor(j))v+=(y[j]-soft[j])/2;
+    const a=y[i-1],b=y[i],c=y[i+1];
+    return Math.max(Math.min(a,b,c),Math.min(Math.max(a,b,c),v));
   });
+}
+// Work separately on uninterrupted samples. The same path supplies the stroke,
+// fill and overlap masks. No synthetic points are added to the readout history.
+function seriesGeometry(history,unit,fixedMax=axisMax[unit],smooth=false){
+  const runs=[],heights=[];
+  if(!(fixedMax>0))return {history,heights,unit,runs};
+  const step=140/Math.max(1,history.length-1);
+  const coord=n=>n.toFixed(4);
+  let first=0;
+  while(first<history.length){
+    if(!Number.isFinite(history[first])){first++;continue}
+    let end=first+1;
+    while(end<history.length&&Number.isFinite(history[end]))end++;
+    const raw=history.slice(first,end).map(v=>42*(1-Math.max(0,Math.min(v,fixedMax))/fixedMax));
+    const values=smooth?smoothTrace(raw):raw;
+    const last=values.length-1;
+    // Monotone cubic Hermite tangents on a uniform time axis. A sign
+    // change has a horizontal tangent so a bend cannot overshoot its ends.
+    const slope=values.map((y,j)=>{
+      heights[first+j]=y/42;
+      if(!last)return 0;
+      if(!j)return values[1]-y;
+      if(j===last)return y-values[j-1];
+      const a=y-values[j-1],b=values[j+1]-y;
+      return a*b>0?2*a*b/(a+b):0;
+    });
+    const start=coord(first*step);
+    let d='M'+start+' '+coord(values[0]);
+    for(let j=1;j<=last;j++){
+      const x=(first+j)*step;
+      d+='C'+coord(x-2*step/3)+' '+coord(values[j-1]+slope[j-1]/3)+' '+
+             coord(x-step/3)+' '+coord(values[j]-slope[j]/3)+' '+
+             coord(x)+' '+coord(values[j]);
+    }
+    runs.push({start,d});
+    first=end;
+  }
   return {history,heights,unit,runs};
 }
 // Each series shares the same most recent sample. A late sensor must not stretch
@@ -559,30 +621,65 @@ function svgChild(parent,tag,attributes={}){
   parent.append(node);
   return node;
 }
-// Keep the four translucent CPU fills distinguishable without strokes.
-const cpuPaint={
-  cpu:      {opacity:'var(--usage-alpha)',fade:{frequency:.02,package:.02,fan:.02}},
-  frequency:{opacity:'var(--frequency-alpha)',fade:{cpu:.62,package:.04,fan:.62}},
-  package:  {opacity:'var(--temperature-alpha)',fade:{cpu:.38,frequency:.80,fan:.46}},
-  fan:      {opacity:'var(--fan-alpha)',fade:{cpu:.58,frequency:.26,package:.16}}
+// Each plot has its own SVG paint servers. CSS variables update the existing
+// gradients and strokes immediately when the local or server theme changes.
+let plotSerial=0;
+const overlapFade={
+  cpu:{frequency:.025,package:.06,fan:.03},
+  frequency:{cpu:.62,package:.09,fan:.43},
+  package:{cpu:.52,frequency:.39,fan:.42},
+  fan:{cpu:.39,frequency:.23,package:.14},
+  coreFrequency:{temperature:.48},
+  read_mbps:{write_mbps:.22,busy_pct:.02},
+  write_mbps:{read_mbps:.015,busy_pct:.05},
+  busy_pct:{read_mbps:.25,write_mbps:.4},
+  read_ms:{write_ms:.015},
+  write_ms:{read_ms:.46,iops:.04},
+  iops:{read_ms:.44,write_ms:.25}
 };
-function paintOverview(svg,layers){
+function paintTrends(svg,series){
+  // Sort a copy for painting. Keep hover values in their original legend order.
+  trendData.set(svg,series);
   const defs=svgChild(svg,'defs');
-  const areas=svgChild(svg,'g');
+  const prefix='trend-'+(++plotSerial)+'-';
+  const layers=series.filter(s=>s.runs.length).sort((a,b)=>a.z-b.z).map(s=>({
+    key:s.key,color:s.color,
+    top:Math.min(...s.heights.filter(Number.isFinite).map(y=>Math.round(y*4200)/100)),
+    area:s.runs.map(r=>r.d+'V42H'+r.start+'Z').join(''),line:s.runs.map(r=>r.d).join('')
+  }));
   for(const layer of layers){
-    const {key,color,area}=layer;
-    const {opacity,fade}=cpuPaint[key];
-    const id='cpu-mask-'+key;
-    const mask=svgChild(defs,'mask',{id,x:0,y:0,width:140,height:42,maskUnits:'userSpaceOnUse'});
-    svgChild(mask,'rect',{width:140,height:42,fill:'white'});
-    for(const other of layers){
-      if(other.key!==key && other.area)
-        svgChild(mask,'path',{d:other.area,fill:'black',opacity:fade[other.key]});
+    const {key,color,area,top}=layer;
+    const id=prefix+key;
+    const grad=svgChild(defs,'linearGradient',{id,gradientUnits:'userSpaceOnUse',
+      x1:0,x2:0,y1:top,y2:Math.max(top+.01,42),'color-interpolation':'sRGB'});
+    for(const offset of [0,1]){
+      svgChild(grad,'stop',{offset,'stop-color':color,'stop-opacity':1-offset});
     }
-    svgChild(areas,'path',{d:area,fill:color,opacity,mask:'url(#'+id+')'});
+    const attrs={d:area,fill:'url(#'+id+')',opacity:'var(--fill-'+key+')',
+                 'data-fill':key,'fill-rule':'evenodd'};
+    // Reduce the tint only where two filled areas actually intersect.
+    const fade=overlapFade[key];
+    const overlaps=layers.filter(q=>fade?.[q.key]);
+    if(overlaps.length){
+      const mask=svgChild(defs,'mask',{id:id+'-mask',maskUnits:'userSpaceOnUse',x:0,y:0,width:140,height:42});
+      svgChild(mask,'rect',{width:140,height:42,fill:'white'});
+      for(const q of overlaps)svgChild(mask,'path',{d:q.area,fill:'black',opacity:fade[q.key]*.36});
+      attrs.mask='url(#'+id+'-mask)';
+    }
+    // Both temperature layers go above the other series, including their lines.
+    if(key==='package'||key==='temperature')layer.front=attrs;
+    else svgChild(svg,'path',attrs);
+  }
+  for(const {key,line,color,front} of layers){
+    if(front)svgChild(svg,'path',front);
+    const opacity=key==='used'||key==='arc'||series.length===1 ? .97 :
+      key==='coreFrequency' ? 'var(--core-edge)' : key==='temperature' ? .93 :
+      key==='package' ? .96 : 'var(--trend-edge)';
+    svgChild(svg,'path',{d:line,stroke:color,'stroke-width':1,'stroke-linejoin':'round',
+      'stroke-linecap':'round','vector-effect':'non-scaling-stroke',fill:'none',opacity,'data-edge':key});
   }
 }
-function plotSeries(parent,items,overview=false){
+function plotSeries(parent,items){
   const ns='http://www.w3.org/2000/svg';
   const valid=items.map(s=>s.history.filter(Number.isFinite));
   if(!valid.some(v=>v.length>=2))return;
@@ -596,35 +693,17 @@ function plotSeries(parent,items,overview=false){
     return items.length===1?range:s.label+' '+range+' '+s.unit;
   });
   svg.setAttribute('aria-label',legends.join('，'));
-  // The legend and the hover text follow the reading order. Paint independently
-  // so a frequency area always sits behind the corresponding temperature.
-  const series=items.map(s=>({...s,...seriesGeometry(s.history,s.unit,s.max)}));
-  const layers=[...series].sort((a,b)=>a.z-b.z).map(({key,color,runs,opacity})=>({
-    key,color,opacity,area:runs.map(r=>r.d+'V42H'+r.start+'Z').join(''),runs
-  }));
-  if(overview){
-    paintOverview(svg,layers);
-  }else{
-    for(const {color,area,runs,opacity} of layers){
-      if(opacity){
-        if(area)svgChild(svg,'path',{d:area,fill:color,opacity});
-        continue;
-      }
-      const layer=svgChild(svg,'g',{opacity:'var(--sensor-alpha)'});
-      if(!area)continue;
-      svgChild(layer,'path',{d:area,fill:color});
-      svgChild(layer,'path',{d:runs.map(r=>r.d).join(''),fill:'none',stroke:color,'stroke-width':1.2,
-        'stroke-linejoin':'round','vector-effect':'non-scaling-stroke'});
-    }
-  }
-  trendData.set(svg,series);
+  const series=items.map(s=>({...s,...seriesGeometry(s.history,s.unit,s.max,true)}));
+  paintTrends(svg,series);
   parent.append(svg);
   return svg;
 }
 function trend(parent,history,color,unit,frequency){
-  const items=[{history,color,unit,label:'温度',z:1}];
-  if(frequency && frequency.length===history.length)
-    items.push({history:frequency,color:'var(--core-freq)',unit:'GHz',label:'频率',z:0});
+  const paired=frequency && frequency.length===history.length;
+  const key=paired?'temperature':unit==='RPM'?'ssd':'acpi';
+  const items=[{key,history,color,unit,label:'温度',z:1}];
+  if(paired)
+    items.push({key:'coreFrequency',history:frequency,color:'var(--core-freq)',unit:'GHz',label:'频率',z:0});
   return plotSeries(parent,items);
 }
 function pointReading(v,unit){
@@ -694,15 +773,10 @@ function showTrend(svg,x,y){
   const viewport=document.documentElement;
   const left=Math.max(8,Math.min(px-w/2,viewport.clientWidth-w-8));
   tip.style.left=(left-px)+'px';
-  // Keep both core markers visible even when frequency is above temperature.
-  let upper=y-rect.top,lower=upper;
-  if(series.length<=2){
-    const points=series.map(s=>s.heights[i]).filter(Number.isFinite);
-    if(points.length){
-      upper=rect.height*Math.min(...points);
-      lower=rect.height*Math.max(...points);
-    }
-  }
+  // Keep the markers visible and avoid the pointer on multi-series cards.
+  const points=series.map(s=>s.heights[i]).filter(Number.isFinite).map(v=>v*rect.height);
+  if(!points.length||series.length>2)points.push(y-rect.top);
+  const upper=Math.min(...points),lower=Math.max(...points);
   const top=rect.top+upper>=h+20?upper-h-12:lower+12;
   tip.style.top=Math.max(8-rect.top,Math.min(top,(viewport.clientHeight||Infinity)-rect.top-h-8))+'px';
 }
@@ -747,10 +821,11 @@ function resourceMetrics({cpu={},frequency={}}={}){
       history:(frequency.trend||[]).map(v=>Number.isFinite(v)?v/1000:null)}
   };
 }
+// Keep the original binary byte divisors when abbreviating capacity labels.
 function capacity(bytes,precise=false){
   if(!Number.isSafeInteger(bytes)||bytes<0)return {value:null,unit:''};
   if(bytes===0)return {value:'0',unit:'B'};
-  for(const [power,unit] of [[30,'GiB'],[20,'MiB'],[10,'KiB'],[0,'B']]){
+  for(const [power,unit] of [[30,'GB'],[20,'MB'],[10,'KiB'],[0,'B']]){
     if(bytes>=2**power){
       const n=bytes/2**power;
       if(precise&&power===30)return {value:String(Number(n.toFixed(3))),unit};
@@ -759,17 +834,18 @@ function capacity(bytes,precise=false){
     }
   }
 }
-// The expanded ARC detail keeps its own scale, from zero to c_max.
+// These segment widths come only from the most recent, reconciled snapshot.
 function stackedBar(parent,items,label){
-  const svg=svgChild(parent,'svg',{viewBox:'0 0 100 1',preserveAspectRatio:'none',role:'img',
+  const svg=svgChild(parent,'svg',{viewBox:'0 0 100 72',preserveAspectRatio:'none',role:'img',
     'aria-label':label+'，'+items.map(item=>item.description).join('，')});
   let x=0;
   for(const item of items){
     if(!item.bytes)continue;
-    const fill=item.dot;
-    const rect=svgChild(svg,'rect',{x,y:0,width:item.share,height:1,fill});
-    svgChild(rect,'title').textContent=item.description;
-    x+=item.share;
+    const room=item.key==='headroom';
+    const g=svgChild(svg,'g',{'data-segment':item.key,class:room?'room':'part'});
+    svgChild(g,'title').textContent=item.description;
+    svgChild(g,'rect',{x,y:0,width:item.widthPct,height:72,fill:item.dot,class:'part-fill','pointer-events':'all'});
+    x+=item.widthPct;
   }
 }
 const validBytes=n=>Number.isSafeInteger(n)&&n>=0;
@@ -789,8 +865,8 @@ function memoryPoint(total,available,arc){
   // With the same units, assign the rounding remainder to the nearest pair
   // whose displayed sum equals the displayed total. Keep all bytes intact.
   const unit=display.total.unit;
-  if((unit==='GiB'||unit==='MiB')&&display.used.unit===unit&&display.available.unit===unit){
-    const scale=100/(unit==='GiB'?2**30:2**20);
+  if((unit==='GB'||unit==='MB')&&display.used.unit===unit&&display.available.unit===unit){
+    const scale=100/(unit==='GB'?2**30:2**20);
     const u=used*scale,a=available*scale;
     const remainder=Math.round(total*scale)-Math.round(u)-Math.round(a);
     if(remainder){
@@ -816,22 +892,12 @@ function memoryArea(plot,memory,arc){
   const cache=seriesGeometry(points.map(({bytes:b})=>
     b.used!==null&&b.arc!==null&&b.arc<=b.used?100*b.arc/b.total:null),'%');
   const svg=svgChild(plot,'svg',{viewBox:'0 0 140 42',preserveAspectRatio:'none',role:'img',
-    'aria-label':'内存趋势。已用和可用合计为总计，蓝色 ZFS ARC 包含在已用中。'});
-  const close=(series,edge)=>series.runs.map(r=>r.d+'V'+edge+'H'+r.start+'Z').join('');
-  const area=(key,d)=>{
-    if(d)svgChild(svg,'path',{d,fill:'var(--mem-'+key+')',opacity:'var(--mem-'+key+'-alpha)',
-                              'fill-rule':'evenodd'});
-  };
-  // A single shared edge separates used and available. Cut the ARC shape
-  // out of used before painting it, so each pixel belongs to only one band.
-  const subset=close(cache,42);
-  area('available',close(used,0));
-  area('used',close(used,42)+subset);
-  area('arc',subset);
-  // The two adjoining regions share a hover marker on their boundary.
-  const heights={total:used.heights.map(()=>0),used:used.heights,arc:cache.heights,available:[]};
-  trendData.set(svg,memoryFields.map(([key,label])=>({
-    key,label,color:'var(--mem-'+key+')',heights:heights[key],
+    'aria-label':'已用内存和 ZFS ARC 趋势，纵轴为总内存的 0–100%。已用内存包含 ZFS ARC。'});
+  // All four readings stay in the tooltip. Only the two measured traces get lines and markers.
+  const traces={used,arc:cache};
+  paintTrends(svg,memoryFields.map(([key,label])=>({
+    key,label,color:traces[key]?'var(--mem-'+key+')':null,
+    z:key==='arc'?1:0,heights:traces[key]?.heights||[],runs:traces[key]?.runs||[],
     history:points.map(p=>p.bytes[key]),readings:points.map(p=>{
       const {value,unit}=p.display[key];
       return value===null?'无数据':value+' '+unit;
@@ -843,7 +909,7 @@ function memoryPanel(memory={},arc){
   arcPanel(arc,memory.details||{},bytes.total);
   const measured=bytes.used!==null&&bytes.arc!==null;
   if(measured&&bytes.arc>bytes.used){
-    by('arcTargets').textContent='ZFS ARC 大于已用，本次不叠加';
+    by('arcTargets').textContent='ZFS ARC 大于已用，本次不绘制 ARC 曲线';
   }
   by('memoryPercent').textContent='占用率 '+(bytes.used===null?'—':(100*bytes.used/bytes.total).toFixed(2)+'%');
   const items=memoryFields.map(([key,label,hint])=>{
@@ -868,26 +934,30 @@ function arcChart(stats){
   const {size,c_max:max}=stats;
   const hasMax=validBytes(max)&&max>0;
   const remaining=hasMax&&validBytes(size)?max-size:null;
-  function item([key,label,token],bytes=stats[key]){
+  function item([key,label,token],{bytes=stats[key],part=false}={}){
     const {value,unit}=capacity(bytes);
-    const displayed=unit==='GiB'?(bytes/2**30).toFixed(3):value;
-    const share=validBytes(bytes)&&hasMax?100*bytes/max:null;
-    const ratio=share===null?'':share>0&&share<0.01?'<0.01%':share.toFixed(2)+'%';
-    const description=label+' '+(value==null?'—':displayed+' '+unit)+(ratio?' · 占上限 '+ratio:'');
-    return {key,label,bytes,share,value:displayed,unit,dot:token?'var(--'+token+')':null,
-      description,detail:key+' · '+(validBytes(bytes)?number(bytes,' B'):'—')+(ratio?' · 占上限 '+ratio:'')};
+    const displayed=unit==='GB'?(bytes/2**30).toFixed(3):value;
+    // The entire bar spans c_max. Only the eight components are shares of size.
+    const widthPct=validBytes(bytes)&&hasMax?100*bytes/max:null;
+    let description=label+'：'+(value===null?'—':displayed+unit);
+    if(part&&validBytes(size)&&size>0&&validBytes(bytes)&&bytes<=size){
+      const percent=100*bytes/size;
+      description+='，占比'+(percent>0&&percent<.01?'<0.01%':percent.toFixed(2)+'%');
+    }
+    return {key,label,bytes,widthPct,value:displayed,unit,dot:token?'var(--'+token+')':null,
+      description,detail:description};
   }
-  const parts=arcFields.map(field=>item(field));
+  const parts=arcFields.map(field=>item(field,{part:true}));
   summaryNumbers(by('arcParts'),parts);
   summaryNumbers(by('arcLimits'),arcLimits.map(field=>item(field)));
   const plot=by('arcBar'),ratio=by('arcRatio'),room=by('arcHeadroom');
   plot.replaceChildren();
   ratio.textContent='占上限 '+(remaining===null?'—':(100*size/max).toFixed(2)+'%');
   const excess=remaining!==null&&remaining<0;
-  const margin=item(['headroom',excess?'超出上限':'距上限','mem-free'],
-    remaining===null?null:Math.abs(remaining));
+  const margin=item(['headroom',excess?'超出上限':'距上限','mem-available-dot'],
+    {bytes:remaining===null?null:Math.abs(remaining)});
   room.textContent=margin.label+' '+(remaining===null?'—':margin.value+' '+margin.unit);
-  room.title=remaining===null?'':margin.label+' '+number(margin.bytes,' B');
+  room.title=margin.description;
   room.className=excess?'warn':remaining===null?'':'available';
   // Never stretch partial counters to fill the bar, or include the ARC target as usage.
   if(!hasMax)return add(plot,'span','empty','ARC 上限暂不可用');
@@ -897,7 +967,7 @@ function arcChart(stats){
   const delta=size-parts.reduce((sum,p)=>sum+p.bytes,0);
   if(delta!==0){
     const note=add(plot,'span','empty warn','分项与当前值不符，等待下次采样');
-    note.title='当前 ARC − 分项合计 '+number(delta,' B');
+    note.title='当前 ARC − 分项合计：'+number(delta,' B');
     return;
   }
   stackedBar(plot,[...parts,margin],'ARC 占用，整条为上限 '+number(max,' B'));
@@ -970,7 +1040,7 @@ function sensorMetrics(data){
     (isCore?cores:others).push(item);
   }
   return {
-    package:metric(temps[1],'温度','var(--cpu-temperature)','°C','package',1),
+    package:metric(temps[1],'温度','var(--cpu-temperature)','°C','package',4),
     cpuFan:metric(fan('fan1'),'风扇','var(--cpu-fan)','RPM','fan',2),
     acpi:metric(temps[0],'ACPI 温度',ink.peach,'°C','acpi'),
     ssdFan:metric(fan('fan3'),'SSD 风扇',ink.mint,'RPM','ssd'),
@@ -1018,7 +1088,7 @@ function dashboard(resources={},sensors=[]){
   const plot=by('cpuPlot');
   summaryNumbers(by('cpuNumbers'),items);
   plot.replaceChildren();
-  if(!plotSeries(plot,alignedSeries(items),true))
+  if(!plotSeries(plot,alignedSeries(items)))
     add(plot,'span','empty',items.some(s=>s.history.some(Number.isFinite))?'等待下一次采样':'暂无趋势数据');
   memoryPanel(resources.memory,resources.arc);
   // Keep the disclosure button and shared full-width grid mounted across refreshes.
@@ -1046,12 +1116,12 @@ const fields={
 const nvmeFields=['hours','cycles','used','spare','spare_threshold','unsafe',
                   'read_tb','written_tb','media_errors','error_entries','critical_warning','hot_minutes'];
 const ioGroups=[
-  [['read_mbps','读取速度','MB/s','cpu-usage','rd',1,1],
-   ['write_mbps','写入速度','MB/s','cpu-frequency','wr',2,1],
-   ['busy_pct','I/O负载','%','cpu-fan','load',0,1]],
-  [['read_ms','读取延迟','ms','cpu-temperature','rl',2,2],
-   ['write_ms','写入延迟','ms','pink','wl',1,2],
-   ['iops','实时IOPS','次/s','iops','io',0,0]]
+  [['read_mbps','读取速度','MB/s','cpu-usage',1,1],
+   ['write_mbps','写入速度','MB/s','cpu-frequency',2,1],
+   ['busy_pct','I/O负载','%','cpu-fan',0,1]],
+  [['read_ms','读取延迟','ms','cpu-temperature',2,2],
+   ['write_ms','写入延迟','ms','pink',1,2],
+   ['iops','实时IOPS','次/s','iops',0,0]]
 ];
 const ioFormats=[0,1,2].map(n=>new Intl.NumberFormat('zh-CN',
   {minimumFractionDigits:n,maximumFractionDigits:n}));
@@ -1064,7 +1134,7 @@ function ioItems(group,io={},previous={}){
   // Share the speed scale between read/write and the latency scale between
   // read/write. Load and IOPS have independent scales, even in the same SVG.
   const limits={'MB/s':500,'%':100,ms:1,'次/s':25000};
-  const items=group.map(([key,label,unit,color,alpha,z,places])=>{
+  const items=group.map(([key,label,unit,color,z,places])=>{
     const history=io.trend?.[key]??[];
     const dot='var(--'+color+')';
     for(const v of history){
@@ -1075,7 +1145,7 @@ function ioItems(group,io={},previous={}){
     const held=Number.isFinite(io[key])?null:previous[key];
     const placeholder=unit==='ms'&&Number.isFinite(io.iops)?
       (key==='read_ms'?'等待读取':'等待写入'):'待采样';
-    return {key,label,unit,z,history,places,dot,color:dot,opacity:'var(--'+alpha+'-alpha)',
+    return {key,label,unit,z,history,places,dot,color:dot,
             held,placeholder,value:ioReading(held?.value??io[key],places)};
   });
   for(const item of items){

@@ -51,6 +51,42 @@ function tipText(tip) {
 """
 
 
+# Check the knots separately from the Bézier controls, including discontinuities.
+PLOT_CHECKS = r"""
+function knots(path){
+  assert(!/NaN|Infinity|L/.test(path));
+  const fmt=new Intl.NumberFormat('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+  return path.replace(/C(?:[0-9.]+ ){4}/g,'L').replace(/[0-9]+\.[0-9]+/g,n=>fmt.format(+n));
+}
+function checkLayers(svg,expected){
+  const [defs,...paths]=svg.children;
+  const fills=paths.filter(p=>p['data-fill']),edges=paths.filter(p=>p['data-edge']);
+  assert.deepEqual(fills.map(p=>p['data-fill']),expected);
+  assert.deepEqual(edges.map(p=>p['data-edge']),expected);
+  assert.equal(paths.length,expected.length*2);
+  for(const [i,key] of expected.entries()){
+    const area=fills[i],edge=edges[i];
+    assert.equal(area.opacity,'var(--fill-'+key+')');
+    const grad=defs.children.find(g=>area.fill==='url(#'+g.id+')');
+    assert.equal(grad.gradientUnits,'userSpaceOnUse');
+    assert(+grad.y1<+grad.y2);
+    assert.deepEqual(grad.children.map(e=>[+e.offset,+e['stop-opacity']]),[[0,1],[1,0]]);
+    assert(grad.children.every(e=>e['stop-color']===edge.stroke));
+    assert.equal(area['fill-rule'],'evenodd');
+    assert.equal(area.stroke,undefined);
+    assert.equal(area.d.replace(/V42H[0-9.]+Z/g,''),edge.d);
+    assert.equal(edge['stroke-width'],'1');
+    assert.equal(edge['vector-effect'],'non-scaling-stroke');
+    assert.equal(edge['stroke-linejoin'],'round');
+    assert.equal(edge['stroke-linecap'],'round');
+    assert.equal(edge.fill,'none');
+    assert(!/NaN|Infinity/.test(area.d));
+  }
+  return {fills,edges};
+}
+"""
+
+
 class Package(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -688,14 +724,16 @@ print(monitor.host_uptime(Path(sys.argv[1]),'btime 1767225600',1767225610)[1])
         self.assertIn("Reboot", output)
 
     def test_lan(self):
-        ip = "192.168.68.10"
+        # Generate synthetic addresses from the allowed ranges. Never inspect a host NIC.
+        primary, secondary, _ = monitor.LAN_NETWORKS
+        ip, unassigned = str(primary[1]), str(primary[2])
         link = dict(ifname="vmbr0", addr_info=[dict(family="inet", local=ip)])
         with patch.object(monitor, "ip_info", side_effect=[[link], [{"dev": "vmbr0"}]]):
             self.assertEqual(monitor.lan_address(), ip)
         with patch.object(monitor, "ip_info", return_value=[link]):
-            for value in ("127.0.0.1", "0.0.0.0", "8.8.8.8", "192.168.68.99"):
+            for value in ("127.0.0.1", "0.0.0.0", "192.0.2.1", unassigned):
                 self.assertRaises(ValueError, monitor.lan_address, value)
-        link["addr_info"].append(dict(family="inet", local="10.1.1.1"))
+        link["addr_info"].append(dict(family="inet", local=str(secondary[1])))
         with patch.object(monitor, "ip_info", side_effect=[[link], []]):
             self.assertRaises(ValueError, monitor.lan_address)
 
@@ -1023,17 +1061,14 @@ print(monitor.host_uptime(Path(sys.argv[1]),'btime 1767225600',1767225610)[1])
         self.assertIn('#cpuPlot,#memoryPlot{flex:10var(--plot-height);position:relative}',css)
         self.assertNotIn('memory-legend',html)
         self.assertNotIn('memoryBands',html)
-        self.assertIn(".memory-bar{height:22px;margin-top:9px;border-radius:0;overflow:hidden}", css)
+        self.assertIn(".stat.total.key:before{background:#000}",css)
+        self.assertIn(".stat.available.key:before{background:var(--mem-available-dot)}",css)
         for selector in (":root{", ':root[data-theme="light"]{'):
             theme = css.split(selector,1)[1].split("}",1)[0]
-            colors = []
-            for k in ("total","used","arc","available"):
-                colors.append(theme.split("--mem-"+k+":",1)[1].split(";",1)[0])
+            colors = dict(re.findall(r"--mem-([a-z_-]+):(#[0-9a-f]{6})",theme))
+            self.assertEqual(len({colors[k] for k in ("used","arc","available-dot")}),3)
+            for k in ("used","arc"):
                 self.assertIn(".stat."+k+".key:before{background:var(--mem-"+k+")}",css)
-                if k!="total":
-                    opacity = float(theme.split("--mem-"+k+"-alpha:",1)[1].split(";",1)[0])
-                    self.assertTrue(0<opacity<1)
-            self.assertEqual(len(set(colors)),4)
 
     def test_one_arc_view(self):
         html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
@@ -1042,7 +1077,7 @@ print(monitor.host_uptime(Path(sys.argv[1]),'btime 1767225600',1767225610)[1])
             self.assertNotIn(key,html)
         self.assertIn('id="arcDetails"',html)
         self.assertIn('id="arcBody"',html)
-        self.assertEqual(html.count('class="memory-bar"'),1)
+        self.assertEqual(html.count('class="arc-plot"'),1)
 
     def test_arc_detail_layout(self):
         html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
@@ -1055,8 +1090,10 @@ print(monitor.host_uptime(Path(sys.argv[1]),'btime 1767225600',1767225610)[1])
         body = html.split('id="arcBody" hidden>',1)[1].split('id="resources"',1)[0]
         self.assertIn('<h3>ZFS ARC 详情</h3>',body)
         names = re.findall('id="(arc[A-Z][a-z]+)"', body)
-        self.assertEqual(names,["arcParts","arcRatio","arcBar","arcLimits","arcAccounting","arcHeadroom"])
-        self.assertIn('class="memory-bar" id="arcBar"',body)
+        self.assertEqual(names,["arcParts","arcRatio","arcLimits","arcBar","arcAccounting","arcHeadroom"])
+        self.assertIn('id="arcBar" class="arc-plot"',body)
+        self.assertIn('#arcBar.part-fill{opacity:.5}',css)
+        self.assertIn('#arcBar.room.part-fill{opacity:0}',css)
         self.assertIn('.arc-layout{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))',css)
         self.assertIn('.arc-legend{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))',css)
         self.assertIn('.arc-layout{grid-template-columns:minmax(0,1fr)',css.split('@media(max-width:879px){')[1])
@@ -1064,7 +1101,7 @@ print(monitor.host_uptime(Path(sys.argv[1]),'btime 1767225600',1767225610)[1])
         for root in (":root{",':root[data-theme="light"]{'):
             palette = dict(re.findall(r"--([\w-]+):(#[0-9a-f]{6})",css.split(root)[1].split("}")[0]))
             tokens = ['mem-arc','mem-used','mem-buffer_cache','arc-l2','mem-available',
-                      'arc-dnode','arc-bonus','arc-waste','mem-free']
+                      'arc-dnode','arc-bonus','arc-waste','mem-available-dot']
             self.assertEqual(len(set(palette[key] for key in tokens)),9)
 
     @unittest.skipUnless(shutil.which("node"), "Node.js exercises the packaged dashboard")
@@ -1094,28 +1131,35 @@ const labels=id=>by(id).children.map(n=>n.children[0].textContent);
 const readings=id=>by(id).children.map(n=>n.children[1].children.map(x=>x.textContent).join(' '));
 const first=draw();
 assert.deepEqual(labels('arcParts'),['数据缓存','元数据缓存','ARC 头部','L2ARC 头部','Dbuf','Dnode','Bonus 缓冲','ABD 对齐损耗']);
-assert.deepEqual(readings('arcParts'),['10.000 GiB','2.000 GiB','256.00 MiB','0 B','1.000 GiB','1.000 GiB','768.00 MiB','1.000 GiB']);
+assert.deepEqual(readings('arcParts'),['10.000 GB','2.000 GB','256.00 MB','0 B','1.000 GB','1.000 GB','768.00 MB','1.000 GB']);
 assert.deepEqual(labels('arcLimits'),['当前','下限','目标','上限']);
-assert.deepEqual(readings('arcLimits'),['16.000 GiB','1.000 GiB','24.000 GiB','48.000 GiB']);
+assert.deepEqual(readings('arcLimits'),['16.000 GB','1.000 GB','24.000 GB','48.000 GB']);
 assert.equal(by('arcTargets').textContent,'ZFS ARC · 占总内存 12.50%');
 assert.equal(by('arcRatio').textContent,'占上限 33.33%');
-assert.equal(by('arcHeadroom').textContent,'距上限 32.000 GiB');
+assert.equal(by('arcHeadroom').textContent,'距上限 32.000 GB');
 assert.equal(first.children.length,8);
 assert.equal(first.role,'img');
-assert.ok(first['aria-label'].includes('L2ARC 头部 0 B'));
+assert.ok(first['aria-label'].includes('L2ARC 头部：0B，占比0.00%'));
 const colors=by('arcParts').children.map(n=>n.style['--dot']);
 assert.equal(new Set(colors).size,8);
 const parts=[0,1,2,4,5,6,7];
 let cursor=0;
-for(const [i,seg] of first.children.entries()){
+for(const [i,g] of first.children.entries()){
+  const [title,seg]=g.children;
   const bytes=i<parts.length?sample[arcFields[parts[i]][0]]:32*GiB;
-  assert.equal(seg.fill,i<parts.length?colors[parts[i]]:'var(--mem-free)');
+  assert.equal(seg.fill,i<parts.length?colors[parts[i]]:'var(--mem-available-dot)');
   assert.equal(+seg.width,100*bytes/sample.c_max);
   assert.equal(+seg.x,cursor);
   assert.equal(seg.stroke,undefined);
-  assert.ok(first['aria-label'].includes(seg.children[0].textContent));
+  assert.equal(seg.class,'part-fill');
+  assert.ok(first['aria-label'].includes(title.textContent));
+  if(i<parts.length){
+    assert.equal(title.textContent,by('arcParts').children[parts[i]].title);
+    assert.ok(title.textContent.endsWith('，占比'+(100*bytes/sample.size).toFixed(2)+'%'));
+  }else assert.equal(title.textContent,'距上限：32.000GB');
   cursor+=+seg.width;
 }
+assert.equal(first.children[0].children[0].textContent,'数据缓存：10.000GB，占比62.50%');
 assert.ok(Math.abs(cursor-100)<1e-10);
 assert.equal(draw({c:8*GiB,c_min:null}).children.length,8);
 assert.equal(readings('arcLimits')[1],'—');
@@ -1125,8 +1169,9 @@ assert.equal(by('arcHeadroom').textContent,'距上限 0 B');
 assert.equal(by('arcRatio').textContent,'占上限 100.00%');
 const zero=draw({...Object.fromEntries(arcFields.map(([k])=>[k,0])),size:0});
 assert.equal(zero.children.length,1);
-assert.equal(zero.children[0].fill,'var(--mem-free)');
-assert.equal(+zero.children[0].width,100);
+assert.equal(zero.children[0].children[1].fill,'var(--mem-available-dot)');
+assert(!zero['aria-label'].includes('占比'));
+assert.equal(+zero.children[0].children[1].width,100);
 assert.equal(by('arcRatio').textContent,'占上限 0.00%');
 for(const n of [null,undefined,-1,0,Number.MAX_SAFE_INTEGER+1]){
   assert.match(draw({c_max:n}).textContent,/上限暂不可用/);
@@ -1134,13 +1179,13 @@ for(const n of [null,undefined,-1,0,Number.MAX_SAFE_INTEGER+1]){
   assert.equal(by('arcRatio').textContent,'占上限 —');
 }
 assert.match(draw({c_max:8*GiB}).textContent,/超过上限/);
-assert.equal(by('arcHeadroom').textContent,'超出上限 8.000 GiB');
+assert.equal(by('arcHeadroom').textContent,'超出上限 8.000 GB');
 assert.match(draw({size:null}).textContent,/当前 ARC 暂不可用/);
 assert.match(draw({hdr_size:null}).textContent,/分项暂不完整/);
 assert.equal(readings('arcParts')[2],'—');
 for(const delta of [-1,1])assert.match(draw({size:sample.size+delta}).textContent,/分项与当前值不符/);
 assert.equal(draw().children.length,8);
-assert.equal(by('arcHeadroom').textContent,'距上限 32.000 GiB');
+assert.equal(by('arcHeadroom').textContent,'距上限 32.000 GB');
 """
         subprocess.run(["node","-"],input=script+checks,text=True,check=True,timeout=10)
 
@@ -1176,13 +1221,13 @@ assert.equal(by('arcHeadroom').textContent,'距上限 32.000 GiB');
         self.assertIn(".disksummary.cell:first-childstrong{font-weight:700}", css)
         self.assertIn(".stat.key{display:flex;align-items:center;gap:7px;font-size:13px;font-weight:500}",css)
         self.assertIn("h2{font-size:17px;font-weight:700}",css)
-        keys = ("usage", "frequency", "temperature", "fan", "sensor")
-        for root, values in [(":root{", (.70, .62, .64, .68, .64)),
-                             (':root[data-theme="light"]{', (.51, .41, .36, .45, .46))]:
+        keys = ("cpu", "frequency", "package", "fan", "coreFrequency", "temperature",
+                "acpi", "ssd", "used", "arc")
+        for root, values in [(":root{", (.24,.22,.23,.23,.19,.23,.24,.24,.24,.24)),
+                             (':root[data-theme="light"]{', (.20,.19,.20,.20,.17,.21,.20,.20,.20,.20))]:
             theme = css.split(root,1)[1].split("}",1)[0]
             for key, value in zip(keys, values):
-                self.assertAlmostEqual(float(theme.split("--"+key+"-alpha:",1)[1].split(";",1)[0]),value)
-                self.assertIn("var(--"+key+"-alpha)",html)
+                self.assertAlmostEqual(float(theme.split("--fill-"+key+":",1)[1].split(";",1)[0]),value)
             colors = dict(re.findall(r"--([a-z0-9_-]+):(#[0-9a-f]{6})",theme))
             self.assertEqual(colors["peach"], colors["cpu-temperature"])
             self.assertEqual(colors["mint"], colors["cpu-fan"])
@@ -1194,7 +1239,7 @@ assert.equal(by('arcHeadroom').textContent,'距上限 32.000 GiB');
         light = css.split(':root[data-theme="light"]{',1)[1].split("}",1)[0]
         self.assertIn("--cpu-bg:#273950;",dark)
         self.assertIn("--cpu-bg:#f3f7fc;",light)
-        self.assertIn("--memory-bg:#0e192a;",dark)
+        self.assertIn("background:var(--cpu-bg)",css.split(".arc-plot{",1)[1].split("}",1)[0])
         self.assertIn("#cpuPlotsvg,#memoryPlotsvg{position:absolute;inset:0}",css)
         self.assertIn("background:var(--cpu-bg)",css.split(".overview.reading{",1)[1].split("}",1)[0])
         self.assertIn('.overview.readingsvg{height:100%;background:transparent;margin:0}',css)
@@ -1203,12 +1248,12 @@ assert.equal(by('arcHeadroom').textContent,'距上限 32.000 GiB');
         html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
         css = "".join(html.split("<style>")[1].split("</style>")[0].split())
         self.assertNotIn("--plot-radius", css)
-        for selector in (".overview.reading{", ".readingsvg{display:block;", ".memory-bar{"):
+        for selector in (".overview.reading{", ".readingsvg{display:block;", ".arc-plot{"):
             rule = css.split(selector, 1)[1].split("}", 1)[0]
             self.assertIn("border-radius:0;", rule)
             self.assertIn("overflow:hidden", rule)
         for selector, rule in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
-            if any(key in selector for key in (".reading", ".memory-bar", "#memoryPlot")):
+            if any(key in selector for key in (".reading", ".arc-plot", "#memoryPlot")):
                 self.assertNotIn("clip-path:", rule)
                 for radius in re.findall(r"border-radius:([^;]+)", rule):
                     self.assertEqual(radius, "0", selector)
@@ -1253,14 +1298,11 @@ assert.equal(by('arcHeadroom').textContent,'距上限 32.000 GiB');
         self.assertIn(".overview.readingsvg{height:100%;background:transparent;margin:0}",css)
         self.assertIn("border-radius:0;", plot)
         self.assertIn(".tile,.disk{border:1pxsolidvar(--line);border-radius:12px;", css)
-        self.assertIn("background-color:color-mix(insrgb,currentColorvar(--plot-tint),transparent);", plot)
+        self.assertIn("background-color:var(--cpu-bg);", plot)
         for prop in ("box-shadow:", "background-image:", "gradient("):
             self.assertNotIn(prop, plot)
-        self.assertNotIn("--rim", css)
-        for selector in (":root{", ':root[data-theme="light"]{'):
-            theme = css.split(selector, 1)[1].split("}", 1)[0]
-            tint = float(re.search(r"--plot-tint:([\d.]+)%", theme)[1])
-            self.assertTrue(0 < tint < 20, tint)
+        self.assertNotIn("--plot-tint", css)
+        self.assertIn("shape-rendering:geometricPrecision",css)
         self.assertNotIn("outline:", plot)
         self.assertNotIn("border:", plot)
         self.assertIn(".readingsvg*{pointer-events:none}", css)
@@ -1358,47 +1400,61 @@ function cpuEdge(values){
 for(const values of [[],[null],[null,null],[null,0],[null,null,5]])assert.equal(cpuEdge(values),undefined);
 for(let size=2;size<=120;size++){
   const v=Array.from({length:size},(_,i)=>i%17),expected=cpuEdge(v);
-  assert.ok(expected.startsWith('M0.00 '));
+  assert.ok(expected.startsWith('M0.0000 '));
   assert.equal(cpuEdge([null,...v]),expected);
   assert.equal(cpuEdge([null,null,...v]),expected);
 }
-assert.equal(cpuEdge([null,0,25,null,50,25,null]),'M0.00 42.00L28.00 31.50M84.00 21.00L112.00 31.50');
+assert.equal(knots(cpuEdge([null,0,25,null,50,25,null])),'M0.00 42.00L28.00 31.50M84.00 21.00L112.00 31.50');
 const svg=render([0,50,100],[0,2350,4700],[0,50,100],[0,4000,8000]);
-const [definitions,areas]=svg.children;
-assert.equal(svg.children.length,2);
-const colors=['var(--cpu-frequency)','var(--cpu-temperature)','var(--cpu-fan)','var(--cpu-usage)'];
-assert.equal(definitions.children.length,4);
-assert.deepEqual(areas.children.map(p=>p.fill),colors);
-assert(areas.children.every(p=>p.stroke===undefined));
-assert.deepEqual(areas.children.map(p=>p.opacity),['var(--frequency-alpha)','var(--temperature-alpha)','var(--fan-alpha)','var(--usage-alpha)']);
-assert.equal(areas.children.length,4);
-const fade=[[.04,.62,.62],[.80,.46,.38],[.26,.16,.58],[.02,.02,.02]];
-for(const [i,mask] of definitions.children.entries()){
-  assert.deepEqual(mask.children.slice(1).map(p=>Number(p.opacity)),fade[i]);
+const {fills,edges}=checkLayers(svg,['frequency','fan','cpu','package']);
+assert.deepEqual(edges.map(p=>p.stroke),['var(--cpu-frequency)','var(--cpu-fan)','var(--cpu-usage)','var(--cpu-temperature)']);
+assert.equal(svg.children.at(-2),fills[3]);
+assert.equal(svg.children.at(-1),edges[3]);
+const fade=[[.43,.62,.09],[.23,.39,.14],[.025,.03,.06],[.39,.42,.52]];
+for(const [i,area] of fills.entries()){
+  const mask=svg.children[0].children.find(e=>area.mask==='url(#'+e.id+')');
+  assert.deepEqual(mask.children.slice(1).map(p=>Number(p.opacity)),fade[i].map(v=>v*.36));
   assert.equal(mask.maskUnits,'userSpaceOnUse');
   assert.equal(mask.children[0].fill,'white');
-  assert.equal(areas.children[i].mask,'url(#'+mask.id+')');
-  assert.equal(areas.children[i].d,'M0.00 42.00L70.00 21.00L140.00 0.00V42H0.00Z');
+  assert.equal(knots(area.d),'M0.00 42.00L70.00 21.00L140.00 0.00V42H0.00Z');
 }
+// The path may soften jitter, but the hover source, endpoints and range stay intact.
+const noisy=Object.freeze([4,24,8,25,11,78,50,23,48,35,4]);
+const filtered=trendData.get(render(noisy))[0];
+assert.deepEqual(filtered.history,noisy);
+assert(Math.abs(Math.min(...filtered.heights)-(1-.78))<1e-10);
+assert(Math.abs(filtered.heights.at(-1)-(1-.04))<1e-10);
+assert.notEqual(filtered.heights[1],1-.24);
+const cubic=filtered.runs[0].d.split('C');
+assert.equal(cubic.length,noisy.length);
+let y=Number(cubic[0].split(' ')[1]);
+for(const segment of cubic.slice(1)){
+  const [,a,,b,,end]=segment.split(' ').map(Number);
+  for(const control of [a,b])assert(control>=Math.min(y,end)&&control<=Math.max(y,end));
+  y=end;
+}
+const halves=render([...noisy,null,...noisy]);
+assert.equal(trendData.get(halves)[0].runs.length,2);
+assert.deepEqual(trendData.get(halves)[0].heights.slice(0,noisy.length),filtered.heights);
 const mixed=render([null,30,40,50],[1700,2700,3700,4700],[40,52],[2200]);
 const data=trendData.get(mixed);
 assert.deepEqual(data.map(s=>s.history),[[30,40,50],[2.7,3.7,4.7],[null,40,52],[null,null,2200]]);
-assert.equal(trendData.get(mixed)[2].runs.map(run=>run.d).join(''),'M70.00 25.20L140.00 20.16');
-assert.equal(trendData.get(mixed)[0].runs.map(run=>run.d).join(''),'M0.00 29.40L70.00 25.20L140.00 21.00');
+assert.equal(knots(trendData.get(mixed)[2].runs.map(run=>run.d).join('')),'M70.00 25.20L140.00 20.16');
+assert.equal(knots(trendData.get(mixed)[0].runs.map(run=>run.d).join('')),'M0.00 29.40L70.00 25.20L140.00 21.00');
 // Zero is a valid usage value, including the first measured interval.
 for(let n=3;n<=120;n++){
   const ticks=Array.from({length:n},(_,i)=>i);
   const warming=[null,...ticks.slice(0,-1)];
   const initial=render(warming,ticks.map(i=>i*10),ticks,ticks.map(i=>1000+i));
-  const lines=initial.children[1].children;
-  assert(lines.every(line=>line.d.startsWith('M0.00 ')));
+  const lines=initial.children.filter(p=>p['data-edge']);
+  assert(lines.every(line=>line.d.startsWith('M0.0000 ')));
   assert.deepEqual(trendData.get(initial).map(s=>s.history.length),Array(4).fill(n-1));
   assert.deepEqual(trendData.get(initial).map(s=>s.history[0]),[0,.01,1,1001]);
   assert.deepEqual(trendData.get(initial).map(s=>s.history.at(-1)),[n-2,(n-1)/100,n-1,n+999]);
 }
 const gap=render([null,20,null,30],[1100,1200,1300,1400],[30,31,32,33],[12,13,14,15]);
 assert.deepEqual(trendData.get(gap).map(s=>s.history),[[20,null,30],[1.2,1.3,1.4],[31,32,33],[13,14,15]]);
-assert.equal(trendData.get(gap)[0].runs.map(run=>run.d).join(''),'M0.00 33.60M140.00 29.40');
+assert.equal(knots(trendData.get(gap)[0].runs.map(run=>run.d).join('')),'M0.00 33.60M140.00 29.40');
 for(const noCpu of [[],[null,null,null],[null,null,5],[8,9]]){
   const available=render(noCpu,[2000,2100,2200]);
   assert.deepEqual(trendData.get(available)[1].history,[2,2.1,2.2]);
@@ -1406,11 +1462,12 @@ for(const noCpu of [[],[null,null,null],[null,null,5],[8,9]]){
 const above=render([100,125],[1175,5100],[-5,110],[0,8300]);
 assert.deepEqual(trendData.get(above).map(item=>item.heights),[[0,0],[.75,0],[1,0],[1,0]]);
 const alone=render([],[1175,1175]);
-assert.equal(trendData.get(alone)[1].runs.map(run=>run.d).join(''),'M0.00 31.50L140.00 31.50');
-assert.equal(alone.children[0].children[0].children.length,1);
+assert.equal(knots(trendData.get(alone)[1].runs.map(run=>run.d).join('')),'M0.00 31.50L140.00 31.50');
+checkLayers(alone,['frequency']);
+assert.equal(alone.children[1].mask,undefined);
 assert.equal(trendData.get(alone)[2].runs.map(run=>run.d).join(''),'');
 """
-        subprocess.run(["node", "-"], input=script+checks, text=True, check=True, timeout=10)
+        subprocess.run(["node", "-"], input=script+PLOT_CHECKS+checks, text=True, check=True, timeout=10)
 
     def test_hover_grid(self):
         html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
@@ -1490,8 +1547,8 @@ assert.equal(tipText(tip),'占用：100.0%\n频率：5.10 GHz\n温度：107.5 °
 assert.equal(parseFloat(tip.style.left)+310+tip.offsetWidth,312);
 move(by('memoryPlot').children[0],160);
 assert.notEqual(tip.children[0],firstCells[0]);
-assert.equal(tipText(tip),'总计：100.00 GiB\n已用：68.00 GiB\nZFS：无数据\n可用：32.00 GiB');
-assert.equal(dot.style.top,'0px');
+assert.equal(tipText(tip),'总计：100.00 GB\n已用：68.00 GB\nZFS：无数据\n可用：32.00 GB');
+assert.equal(dot.hidden,true);
 assert.ok(Math.abs(parseFloat(by('frequencyDot').style.top)-56*.32)<1e-6);
 for(const id of ['packageDot','fanDot'])assert.equal(by(id).hidden,true);
 move(chart('resources',1),160);
@@ -1523,19 +1580,12 @@ const overlay=chart('temps',0),speedDot=by('frequencyDot');
 assert.equal(by('coreLegend').hidden,false);
 assert.equal(by('temps').children[0].children[0].textContent,'P-Core 4');
 assert.equal(by('temps').children[0].children[1].children[0].children[2].textContent,'4.90');
-assert.equal(overlay.children.length,2);
-for(const [i,layer] of overlay.children.entries()){
-  assert.equal(layer.opacity,'var(--sensor-alpha)');
-  const [fill,edge]=layer.children;
-  assert.equal(fill.fill,['var(--core-freq)',ink.pink][i]);
-  assert.equal(edge.stroke,fill.fill);
-  assert.equal(edge['stroke-width'],'1.2');
-  for(const path of [fill,edge]){
-    for(const k of ['opacity','fill-opacity','stroke-opacity'])assert.equal(path[k],undefined);
-  }
-}
-assert.equal(overlay.children[0].children[0].d,'M0.00 21.00L46.67 0.00V42H0.00ZM140.00 0.00V42H140.00Z');
-assert.equal(overlay.children[0].children[1].d,'M0.00 21.00L46.67 0.00M140.00 0.00');
+const coreLayers=checkLayers(overlay,['coreFrequency','temperature']);
+assert.deepEqual(coreLayers.edges.map(e=>e.stroke),['var(--core-freq)',ink.pink]);
+assert.equal(overlay.children.at(-2),coreLayers.fills[1]);
+assert.equal(overlay.children.at(-1),coreLayers.edges[1]);
+assert.equal(knots(coreLayers.fills[0].d),'M0.00 21.00L46.67 0.00V42H0.00ZM140.00 0.00V42H140.00Z');
+assert.equal(knots(coreLayers.edges[0].d),'M0.00 21.00L46.67 0.00M140.00 0.00');
 assert.deepEqual(trendData.get(overlay)[1].history,[2.35,4.7,null,4.9]);
 for(const [x,t,missing,speedY] of [[10,'温度：42 °C\n频率：2.35 GHz',false,28],
     [110,'温度：无数据\n频率：4.70 GHz',true,0],[210,'温度：50 °C\n频率：无数据',false,null],
@@ -1571,75 +1621,69 @@ const memoryBox=by('memoryPlot'), legend=by('memoryNumbers');
 const legendText=()=>legend.children.map(e=>e.children[0].textContent);
 const values=()=>legend.children.map(e=>e.children[1].children.map(k=>k.textContent).join(' '));
 const chartMem=()=>memoryBox.children[0];
-const bands=()=>chartMem().children;
+const bands=()=>chartMem().children.filter(p=>p['data-fill']);
 dashboard({memory,arc},[]);
 assert.deepEqual(legendText(),['总计','已用','ZFS ARC','可用']);
-assert.deepEqual(values(),['1000.00 MiB','580.00 MiB','80.00 MiB','420.00 MiB']);
+assert.deepEqual(values(),['1000.00 MB','580.00 MB','80.00 MB','420.00 MB']);
 assert.match(legend.children[1].title,/包含.*ZFS ARC/);
 assert.match(legend.children[2].title,/83,886,080 B/);
 assert.match(legend.children[3].title,/MemAvailable/);
 assert.equal(by('memoryPercent').textContent,'占用率 58.00%');
 assert.equal(chartMem().viewBox,'0 0 140 42');
 assert.equal(chartMem().role,'img');
-assert.deepEqual(bands().map(e=>e.fill),['var(--mem-available)','var(--mem-used)','var(--mem-arc)']);
+const memoryLayers=checkLayers(chartMem(),['used','arc']);
+assert.deepEqual(memoryLayers.edges.map(e=>e.stroke),['var(--mem-used)','var(--mem-arc)']);
 const edge='M0.00 21.00L70.00 16.80L140.00 17.64';
-const cacheArea='M0.00 37.80L70.00 33.60L140.00 38.64V42H0.00Z';
-assert.equal(bands()[0].d,edge+'V0H0.00Z');
-assert.equal(bands()[1].d,edge+'V42H0.00Z'+cacheArea);
-assert.equal(bands()[2].d,cacheArea);
-for (const path of bands()){
-  assert.equal(path['fill-rule'],'evenodd');
-  assert.equal(path.stroke,undefined);
-  assert.match(path.opacity,/^var\(--mem-.*-alpha\)$/);
-}
+assert.equal(knots(bands()[0].d),edge+'V42H0.00Z');
+assert.equal(knots(bands()[1].d),'M0.00 37.80L70.00 33.60L140.00 38.64V42H0.00Z');
 move(chartMem(),160);
-assert.equal(tipText(tip),'总计：1000.00 MiB\n已用：600.00 MiB\nZFS：200.00 MiB\n可用：400.00 MiB');
+assert.equal(tipText(tip),'总计：1000.00 MB\n已用：600.00 MB\nZFS：200.00 MB\n可用：400.00 MB');
 assert.deepEqual(legendText(),['总计','已用','ZFS ARC','可用']);
-assert.equal(by('trendDot').style.top,'0px');
+assert.equal(by('trendDot').hidden,true);
 assert.ok(Math.abs(parseFloat(by('frequencyDot').style.top)-56*.4)<1e-6);
 assert.ok(Math.abs(parseFloat(by('packageDot').style.top)-56*.8)<1e-6);
 assert.equal(by('fanDot').hidden,true);
-assert.deepEqual(capacity(2**30),{value:'1.00',unit:'GiB'});
+assert.deepEqual(capacity(2**30),{value:'1.00',unit:'GB'});
 assert.deepEqual(capacity(0),{value:'0',unit:'B'});
-assert.deepEqual(capacity(3*2**30+2**28,true),{value:'3.25',unit:'GiB'});
+assert.deepEqual(capacity(3*2**30+2**28,true),{value:'3.25',unit:'GB'});
 assert.equal(by('arcPanel').hidden,false);
 assert.equal(by('arcTargets').textContent,'ZFS ARC · 占总内存 8.00%');
 by('arcDetails').events.click();
 assert.equal(by('arcBody').hidden,false);
-assert.match(by('arcAccounting').textContent,/可回收 Slab 50 MiB/);
+assert.match(by('arcAccounting').textContent,/可回收 Slab 50 MB/);
 assert.match(by('arcAccounting').textContent,/10\.000%/);
-assert.match(by('arcAccounting').textContent,/ZFS ABD 10 MiB/);
+assert.match(by('arcAccounting').textContent,/ZFS ABD 10 MB/);
 memoryPanel(memory,{counters_bytes:{}});
 assert.equal(by('arcBody').hidden,false);
 assert.equal(values()[2],'—');
 assert.equal(by('arcTargets').textContent,'ZFS ARC · 占比暂不可用');
 assert.doesNotMatch(by('arcAccounting').textContent,/10\.000%/);
-assert.equal(bands().length,2);
-assert.equal(bands()[1].d,edge+'V42H0.00Z');
+checkLayers(chartMem(),['used']);
+assert.equal(knots(bands()[0].d),edge+'V42H0.00Z');
 memoryPanel(memory,{counters_bytes:{size:0},trend:[0,0,0]});
 assert.equal(values()[2],'0 B');
 assert.equal(by('arcTargets').textContent,'ZFS ARC · 占总内存 0.00%');
 assert.deepEqual(trendData.get(chartMem())[2].history,[0,0,0]);
 memoryPanel(memory,{counters_bytes:{size:700*MiB},trend:[null,620*MiB,700*MiB]});
 assert.equal(by('memoryPercent').textContent,'占用率 58.00%');
-assert.equal(values()[1],'580.00 MiB');
-assert.equal(values()[2],'700.00 MiB');
-assert.match(by('arcTargets').textContent,/本次不叠加/);
-assert.equal(bands().length,2);
-assert.equal(bands()[1].d,edge+'V42H0.00Z');
+assert.equal(values()[1],'580.00 MB');
+assert.equal(values()[2],'700.00 MB');
+assert.match(by('arcTargets').textContent,/本次不绘制 ARC 曲线/);
+checkLayers(chartMem(),['used']);
+assert.equal(knots(bands()[0].d),edge+'V42H0.00Z');
 memoryPanel({...memory,total_trend_bytes:[total,total,total,total,total],
     available_trend_bytes:[0,0,null,200*MiB,420*MiB]},arc);
 assert.deepEqual(trendData.get(chartMem())[2].history,[null,null,100*MiB,200*MiB,80*MiB]);
-assert.equal(bands()[0].d,'M0.00 0.00L35.00 0.00V0H0.00ZM105.00 8.40L140.00 17.64V0H105.00Z');
-assert.equal(bands()[2].d,'M105.00 33.60L140.00 38.64V42H105.00Z');
+assert.equal(knots(bands()[0].d),'M0.00 0.00L35.00 0.00V42H0.00ZM105.00 8.40L140.00 17.64V42H105.00Z');
+assert.equal(knots(bands()[1].d),'M105.00 33.60L140.00 38.64V42H105.00Z');
 move(chartMem(),160);
-assert.equal(tipText(tip),'总计：1000.00 MiB\n已用：无数据\nZFS：100.00 MiB\n可用：无数据');
+assert.equal(tipText(tip),'总计：1000.00 MB\n已用：无数据\nZFS：100.00 MB\n可用：无数据');
 assert.equal(by('packageDot').hidden,true);
 memoryPanel({...memory,total_trend_bytes:[total],available_trend_bytes:[420*MiB]},arc);
 assert.equal(chartMem().textContent,'等待下一次采样');
 memoryPanel({total_bytes:total,available_bytes:total,total_trend_bytes:[total,total],available_trend_bytes:[0,total]});
-assert.deepEqual(values(),['1000.00 MiB','0 B','—','1000.00 MiB']);
-assert.equal(bands()[1].d,'M0.00 0.00L140.00 42.00V42H0.00Z');
+assert.deepEqual(values(),['1000.00 MB','0 B','—','1000.00 MB']);
+assert.equal(knots(bands()[0].d),'M0.00 0.00L140.00 42.00V42H0.00Z');
 assert.equal(by('arcBody').hidden,true);
 assert.equal(by('arcPanel').hidden,true);
 for(const invalid of [null,undefined,total+1,-1,Infinity]){
@@ -1669,7 +1713,7 @@ for(let i=0;i<120;i++){
   assert.equal(tipText(tip).split('\n')[0],'占用：'+all[i].toFixed(1)+'%');
 }
 """
-        subprocess.run(["node", "-"], input=script+TIP_CHECKS+checks, text=True, check=True, timeout=10)
+        subprocess.run(["node", "-"], input=script+PLOT_CHECKS+TIP_CHECKS+checks, text=True, check=True, timeout=10)
 
     @unittest.skipUnless(shutil.which("node"), "Node.js checks disk charts")
     def test_live_disk_dashboard(self):
@@ -1750,9 +1794,10 @@ assert.equal(by('drives').children[0],panel);
 assert(panel.open);
 for(const plot of [lplot,rplot]){
   const svg=plot.children[0];
-  assert.equal(svg.tag,'svg');assert.equal(svg.children.length,3);
-  assert(svg.children.every(e=>e.tag==='path'&&e.opacity.startsWith('var(--')&&!e.stroke&&!e.d.includes('NaN')));
-  assert.equal(new Set(svg.children.map(e=>e.fill)).size,3);
+  assert.equal(svg.tag,'svg');
+  const keys=plot===lplot?['busy_pct','read_mbps','write_mbps']:['iops','write_ms','read_ms'];
+  const {edges}=checkLayers(svg,keys);
+  assert.equal(new Set(edges.map(e=>e.stroke)).size,3);
   assert.equal(trendData.get(svg)[0].history.length,2);
 }
 const tip=by('trendTip');
@@ -1829,7 +1874,7 @@ assert(!sata.open);
 assert.deepEqual(labelsOf(sata.children[1].children[2]),['通电时间','重映射扇区 · 05','待处理扇区 · C5']);
 assert(!diskPlots.has('/dev/nvme0'));
 """
-        subprocess.run(["node","-"],input=script+TIP_CHECKS+checks,text=True,check=True,timeout=10)
+        subprocess.run(["node","-"],input=script+PLOT_CHECKS+TIP_CHECKS+checks,text=True,check=True,timeout=10)
 
     def test_trend_contrast(self):
         html = (self.pkg / "usr/lib/minisforum-monitor/dashboard.html").read_text()
@@ -1855,7 +1900,7 @@ assert(!diskPlots.has('/dev/nvme0'));
             for key in inks:
                 self.assertGreaterEqual(contrast(key,"bg2"),3.0 if i else 4.5,key)
             for key in ("cpu-usage","cpu-frequency","cpu-temperature","cpu-fan",
-                        "mem-used","mem-available","mem-buffer_cache","mem-arc","mem-free-dot","mem-total"):
+                        "mem-used","mem-available","mem-buffer_cache","mem-arc"):
                 self.assertGreaterEqual(contrast(key,"bg2"),3.0 if i else 4.5,key)
 
     @unittest.skipUnless(shutil.which("node"), "Node.js runs the dashboard check at release time")
@@ -1880,11 +1925,9 @@ const top=()=>by('cpuNumbers').children;
 const labels=id=>by(id).children.map(c=>c.children[0].textContent);
 const values=()=>top().map(c=>c.children[1].children[0].textContent);
 const pathsOf=svg=>{
-  assert.equal(svg.children.length,1);
-  const layer=svg.children[0];
-  assert.equal(layer.opacity,'var(--sensor-alpha)');
-  assert.equal(layer.children.length,2);
-  return layer.children;
+  const key=trendData.get(svg)[0].key;
+  const {fills,edges}=checkLayers(svg,[key]);
+  return [fills[0],edges[0]];
 };
 const topEdge=card=>pathsOf(card.children[1].children[1])[1].d;
 const fan=n=>({kind:'fan',chip:'ms03_it5571',channel:'fan'+n,label:'PTWSA TACH'+n,value:1300,trend:[1320,1300]});
@@ -1920,21 +1963,19 @@ assert.match(by('frequencyRange').textContent,/0.80–5.10 GHz/);
 const [board,ssd]=by('resources').children;
 assert.deepEqual(labels('memoryNumbers'),['总计','已用','ZFS ARC','可用']);
 assert.equal(by('memoryPercent').textContent,'占用率 25.00%');
-assert.equal(by('memoryPlot').children[0].children[1].d,'M0.00 31.50L140.00 31.50V42H0.00Z');
-assert.equal(topEdge(ssd),'M0.00 35.07L140.00 35.18');
-assert.equal(topEdge(board),'M0.00 21.00L140.00 20.58');
+assert.equal(knots(by('memoryPlot').children[0].children[1].d),'M0.00 31.50L140.00 31.50V42H0.00Z');
+assert.equal(knots(topEdge(ssd)),'M0.00 35.07L140.00 35.18');
+assert.equal(knots(topEdge(board)),'M0.00 21.00L140.00 20.58');
 assert.equal(ssd.children[1].children[0].children[0].textContent,number(2510));
 assert.equal(sources[0].label,'PTWSA TACH3');
 const overview=by('cpuPlot').children[0];
 assert.deepEqual(trendData.get(overview).map(s=>s.color),['var(--cpu-usage)','var(--cpu-frequency)','var(--cpu-temperature)','var(--cpu-fan)']);
-assert.match(overview.children[1].children[3].d,/^M[^L]+ZM/);
+assert.match(overview.children.find(e=>e['data-fill']==='cpu').d,/^M[^C]+ZM/);
 const stroke=card=>{
  const row=card.children[1];
  const [area,edge]=pathsOf(row.children[1]);
- for(const p of [area,edge])for(const k of ['opacity','fill-opacity','stroke-opacity'])assert.equal(p[k],undefined);
- assert.equal(edge['stroke-width'],'1.2');
- assert.equal(area.fill,edge.stroke);
- assert.equal(row.children[1].color,area.fill);
+ assert.equal(row.children[1].color,edge.stroke);
+ assert.equal(area.stroke,undefined);
  assert.equal(edge.fill,'none');
  assert.equal(edge['vector-effect'],'non-scaling-stroke');
  return edge.stroke;
@@ -1947,14 +1988,14 @@ function plot(values,unit='%'){
 }
 for(const values of [[],[null,null],[0],[null,21,null]])assert.equal(plot(values),undefined);
 const split=plot([0,25,null,50,25]);
-assert.equal(pathsOf(split)[0].d,'M0.00 42.00L35.00 31.50V42H0.00ZM105.00 21.00L140.00 31.50V42H105.00Z');
-assert.equal(pathsOf(split)[1].d,'M0.00 42.00L35.00 31.50M105.00 21.00L140.00 31.50');
+assert.equal(knots(pathsOf(split)[0].d),'M0.00 42.00L35.00 31.50V42H0.00ZM105.00 21.00L140.00 31.50V42H105.00Z');
+assert.equal(knots(pathsOf(split)[1].d),'M0.00 42.00L35.00 31.50M105.00 21.00L140.00 31.50');
 assert.equal(split['aria-label'],'最低 0，最高 50');
-assert.equal(pathsOf(plot([0,0]))[1].d,'M0.00 42.00L140.00 42.00');
-assert.equal(pathsOf(plot([2500,2500],'RPM'))[0].d,'M0.00 28.88L140.00 28.88V42H0.00Z');
+assert.equal(knots(pathsOf(plot([0,0]))[1].d),'M0.00 42.00L140.00 42.00');
+assert.equal(knots(pathsOf(plot([2500,2500],'RPM'))[0].d),'M0.00 28.88L140.00 28.88V42H0.00Z');
 const gaps=plot([null,15,20,NaN,null,Infinity,15,10,null]);
-assert.equal(pathsOf(gaps)[0].d,'M17.50 35.70L35.00 33.60V42H17.50ZM105.00 35.70L122.50 37.80V42H105.00Z');
-assert.equal((pathsOf(plot(Array(120).fill(42)))[1].d.match(/L/g)||[]).length,119);
+assert.equal(knots(pathsOf(gaps)[0].d),'M17.50 35.70L35.00 33.60V42H17.50ZM105.00 35.70L122.50 37.80V42H105.00Z');
+assert.equal((pathsOf(plot(Array(120).fill(42)))[1].d.match(/C/g)||[]).length,119);
 const ids=[0,4,8,12,16,17,18,19,20,21,22,23,32,33,34,35];
 const physical=ids.map((id,i)=>Object.freeze({...core(id,30-i),value:30+i,trend:[29+i,30+i]}));
 const expected=['P-Core 1','P-Core 2','P-Core 3','P-Core 4',
@@ -1985,9 +2026,9 @@ assert.equal(values()[3],'0');
 assert.equal(by('resources').children[1].children[2].textContent,'读取失败');
 assert.deepEqual(labels('temps'),['Core 5']);
 dashboard({},[{...acpi,value:-5,trend:[-5,-5]},{...pkg,value:106.5,trend:[-5,50,106.5]}]);
-assert.equal(topEdge(by('resources').children[0]),'M0.00 42.00L140.00 42.00');
+assert.equal(knots(topEdge(by('resources').children[0])),'M0.00 42.00L140.00 42.00');
 assert.equal(values()[2],'106.5');
-assert.equal(trendData.get(by('cpuPlot').children[0])[2].runs[0].d,'M0.00 42.00L70.00 21.00L140.00 0.00');
+assert.equal(knots(trendData.get(by('cpuPlot').children[0])[2].runs[0].d),'M0.00 42.00L70.00 21.00L140.00 0.00');
 const disk={device:'/dev/nvme1',kind:'NVMe',notes:[],metrics:{},serial:'<SN>',
             pci_bdf:'0000:04:00.0',pcie_path:'/sys/devices/pci0000:00/0000:04:00.0'};
 const render=t=>disks({smart_at:t,disks:[disk]});
@@ -2022,7 +2063,7 @@ const setTimeout=()=>{};
   }
 })().catch(error=>{console.error(error);process.exitCode=1});
 """
-        subprocess.run(["node", "-"], input=script+checks, text=True, check=True, timeout=10)
+        subprocess.run(["node", "-"], input=script+PLOT_CHECKS+checks, text=True, check=True, timeout=10)
 
     def start_http(self):
         status = self.fs / "status.json"
@@ -2112,7 +2153,7 @@ with patch.object(time,'time_ns',return_value=1798761600123456789):
         self.assertTrue(json.loads(request("GET", "/api/status")[1])["ok"])
         self.assertEqual(request("POST", "/api/status")[0], 405)
         self.assertEqual(request("GET", "/../etc/passwd")[0], 404)
-        self.assertFalse(http.verify_request(None, ("8.8.8.8", 1)))
+        self.assertFalse(http.verify_request(None, ("192.0.2.1", 1)))
 
     def test_host_title(self):
         http, _ = self.start_http()
@@ -2122,7 +2163,7 @@ with patch.object(time,'time_ns',return_value=1798761600123456789):
             with patch.object(monitor.socket, "gethostname", return_value=name):
                 self.assertEqual(app.snapshot()["host"], name)
                 conn = HTTPConnection(*http.server_address, timeout=3)
-                conn.request("GET", "/", headers={"Host": "192.168.1.25:9571"})
+                conn.request("GET", "/", headers={"Host": "192.0.2.1:9571"})
                 res = conn.getresponse()
                 page = res.read().decode()
                 conn.close()
